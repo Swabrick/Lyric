@@ -1,0 +1,38 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 22, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "windows-clang64-debug",
+      "displayName": "Windows (MSYS2 CLANG64) - Debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "C:/msys64/clang64/bin/clang.exe",
+        "CMAKE_CXX_COMPILER": "C:/msys64/clang64/bin/clang++.exe",
+        "CMAKE_PREFIX_PATH": "C:/msys64/clang64",
+        "PKG_CONFIG_EXECUTABLE": "C:/msys64/clang64/bin/pkg-config.exe"
+      }
+    },
+    {
+      "name": "windows-clang64-release",
+      "displayName": "Windows (MSYS2 CLANG64) - Release",
+      "inherits": "windows-clang64-debug",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-clang64-debug",
+      "configurePreset": "windows-clang64-debug"
+    },
+    {
+      "name": "windows-clang64-release",
+      "configurePreset": "windows-clang64-release"
+    }
+  ]
+}

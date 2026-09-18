@@ -1,0 +1,45 @@
+# ---- Build directories ----
+build/
+out/
+cmake-build-*/
+
+# ---- CMake generated files ----
+CMakeCache.txt
+CMakeFiles/
+CMakeScripts/
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+CTestTestfile.cmake
+_deps/
+
+# ---- VS Code ----
+# Keep shared settings, ignore everything else user-specific
+.vscode/*
+!.vscode/settings.json
+!.vscode/c_cpp_properties.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/cmake-kits.json
+
+# ---- Qt generated files (only matter if using the old qmake flow) ----
+*.autosave
+moc_*.cpp
+moc_*.h
+ui_*.h
+qrc_*.cpp
+
+# ---- Compiled binaries / intermediate objects ----
+*.exe
+*.dll
+*.obj
+*.o
+*.pdb
+*.ilk
+*.lib
+*.exp
+
+# ---- OS clutter ----
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -34,5 +34,17 @@
       "name": "windows-clang64-release",
       "configurePreset": "windows-clang64-release"
     }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-clang64-debug",
+      "configurePreset": "windows-clang64-debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-clang64-release",
+      "configurePreset": "windows-clang64-release",
+      "output": { "outputOnFailure": true }
+    }
   ]
 }

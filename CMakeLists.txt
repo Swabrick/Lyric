@@ -31,20 +31,31 @@ find_package(SQLite3 REQUIRED)
 
 # GoogleTest: automated test suite (Section 5)
 find_package(GTest REQUIRED)
+include(GoogleTest)  # provides gtest_discover_tests(), used in tests/CMakeLists.txt
 
-# libmpv and FFTW3 ship pkg-config files rather than CMake package config
-# files, so we go through PkgConfig for those two instead of find_package().
+# Libraries that ship pkg-config files rather than CMake package config
+# files go through PkgConfig instead of find_package().
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)      # Module 3: playback backend
-pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)  # Module 1: FFT/DSP
+
+# libmpv: video playback backend (Module 3 only - see docs/adr/0001)
+pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
+
+# FFTW3: FFT/DSP (Module 1's spectrum analysis / visualizer)
+pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
+
+# FFmpeg: used ONLY for our custom audio decode pipeline (Module 1).
+# Video decode/playback goes through libmpv instead - see docs/adr/0001.
+pkg_check_modules(AVCODEC    REQUIRED IMPORTED_TARGET libavcodec)
+pkg_check_modules(AVFORMAT   REQUIRED IMPORTED_TARGET libavformat)
+pkg_check_modules(AVUTIL     REQUIRED IMPORTED_TARGET libavutil)
+pkg_check_modules(SWRESAMPLE REQUIRED IMPORTED_TARGET libswresample)
 
 enable_testing()
 
 # ---- Subdirectories ----
 add_subdirectory(src)
 
-# tests/ arrives in a later batch of files - only add it once it exists,
-# so this file keeps working as-is while we build the project incrementally.
+# tests/ now exists as of this batch of files.
 if(EXISTS "${CMAKE_SOURCE_DIR}/tests/CMakeLists.txt")
     add_subdirectory(tests)
 endif()

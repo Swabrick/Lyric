@@ -6,6 +6,11 @@ qt_add_executable(lyric
     main.cpp
 )
 
+target_include_directories(lyric
+    PRIVATE
+        ${CMAKE_SOURCE_DIR}/include
+)
+
 target_link_libraries(lyric
     PRIVATE
         Qt6::Core

@@ -1,0 +1,30 @@
+# lyric_core: the reusable engine pieces (decode, DSP, output, shuffle,
+# etc.) - linked by the main app, the test suite, and any throwaway
+# command-line smoke tests, so none of them duplicate this logic.
+
+add_library(lyric_core STATIC
+    AudioDecoder.cpp
+    AudioOutput.cpp
+    Equalizer.cpp
+    ${CMAKE_SOURCE_DIR}/third_party/miniaudio/miniaudio_impl.cpp
+)
+
+target_include_directories(lyric_core
+    PUBLIC
+        ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/third_party/miniaudio
+)
+
+target_link_libraries(lyric_core
+    PUBLIC
+        PkgConfig::AVCODEC
+        PkgConfig::AVFORMAT
+        PkgConfig::AVUTIL
+        PkgConfig::SWRESAMPLE
+)
+
+# miniaudio talks to WASAPI directly, but on some MinGW/Clang setups still
+# needs these two system libraries linked explicitly.
+if(WIN32)
+    target_link_libraries(lyric_core PUBLIC ole32 winmm)
+endif()

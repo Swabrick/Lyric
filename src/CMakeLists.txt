@@ -1,6 +1,10 @@
-# This is a smoke-test executable for now - just enough to prove Qt6 links
-# and runs correctly. Real module sources (core/, video/, catalog/, ui/,
-# platform/) get added to this target as we build them out.
+# This started as a smoke-test executable for Qt6 alone. It's still that,
+# plus now pulls in the reusable engine library (core/) and throwaway
+# command-line test harnesses (tools/). Real module sources get added to
+# the `lyric` target itself as the UI grows to actually use them.
+
+add_subdirectory(core)
+add_subdirectory(tools)
 
 qt_add_executable(lyric
     main.cpp
@@ -17,6 +21,8 @@ target_link_libraries(lyric
         Qt6::Gui
         Qt6::Quick
 )
+
+copy_runtime_dependencies(lyric)
 
 # NOTE: we are NOT setting WIN32_EXECUTABLE here yet, so a console window
 # stays open alongside the app - useful for seeing std::cerr/qDebug output

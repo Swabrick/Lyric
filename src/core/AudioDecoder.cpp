@@ -1,0 +1,153 @@
+#include "Lyric/core/AudioDecoder.hpp"
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libswresample/swresample.h>
+}
+
+#include <iostream>
+#include <vector>
+
+namespace lyric::core {
+
+struct AudioDecoder::Impl {
+    AVFormatContext* formatCtx = nullptr;
+    AVCodecContext* codecCtx = nullptr;
+    SwrContext* swrCtx = nullptr;
+    int streamIndex = -1;
+
+    void cleanup() {
+        if (swrCtx) {
+            swr_free(&swrCtx);
+        }
+        if (codecCtx) {
+            avcodec_free_context(&codecCtx);
+        }
+        if (formatCtx) {
+            avformat_close_input(&formatCtx);
+        }
+        streamIndex = -1;
+    }
+};
+
+AudioDecoder::AudioDecoder() : impl_(new Impl()) {}
+
+AudioDecoder::~AudioDecoder() {
+    impl_->cleanup();
+    delete impl_;
+}
+
+bool AudioDecoder::decode(const std::string& path,
+                           StreamInfo& outInfo,
+                           const SampleCallback& onSamples) {
+    Impl& impl = *impl_;
+
+    if (avformat_open_input(&impl.formatCtx, path.c_str(), nullptr, nullptr) != 0) {
+        std::cerr << "AudioDecoder: could not open '" << path << "'\n";
+        return false;
+    }
+
+    if (avformat_find_stream_info(impl.formatCtx, nullptr) < 0) {
+        std::cerr << "AudioDecoder: could not find stream info in '" << path << "'\n";
+        impl.cleanup();
+        return false;
+    }
+
+    const AVCodec* decoder = nullptr;
+    int streamIndex = av_find_best_stream(impl.formatCtx, AVMEDIA_TYPE_AUDIO, -1, -1, &decoder, 0);
+    if (streamIndex < 0 || decoder == nullptr) {
+        std::cerr << "AudioDecoder: no audio stream found in '" << path << "'\n";
+        impl.cleanup();
+        return false;
+    }
+    impl.streamIndex = streamIndex;
+
+    impl.codecCtx = avcodec_alloc_context3(decoder);
+    if (!impl.codecCtx) {
+        std::cerr << "AudioDecoder: failed to allocate codec context\n";
+        impl.cleanup();
+        return false;
+    }
+
+    AVStream* stream = impl.formatCtx->streams[streamIndex];
+    if (avcodec_parameters_to_context(impl.codecCtx, stream->codecpar) < 0) {
+        std::cerr << "AudioDecoder: failed to copy codec parameters\n";
+        impl.cleanup();
+        return false;
+    }
+
+    if (avcodec_open2(impl.codecCtx, decoder, nullptr) < 0) {
+        std::cerr << "AudioDecoder: failed to open codec\n";
+        impl.cleanup();
+        return false;
+    }
+
+    // Output format: interleaved float32, same sample rate and channel
+    // layout as the source file. Resampling every track to one common
+    // rate comes later, once the crossfade engine needs tracks to share
+    // a rate so they can be blended together.
+    int ret = swr_alloc_set_opts2(
+        &impl.swrCtx,
+        &impl.codecCtx->ch_layout, AV_SAMPLE_FMT_FLT, impl.codecCtx->sample_rate,
+        &impl.codecCtx->ch_layout, impl.codecCtx->sample_fmt, impl.codecCtx->sample_rate,
+        0, nullptr);
+
+    if (ret < 0 || !impl.swrCtx || swr_init(impl.swrCtx) < 0) {
+        std::cerr << "AudioDecoder: failed to set up resampler\n";
+        impl.cleanup();
+        return false;
+    }
+
+    outInfo.sampleRate = impl.codecCtx->sample_rate;
+    outInfo.channelCount = impl.codecCtx->ch_layout.nb_channels;
+    outInfo.durationSeconds = (stream->duration > 0 && stream->time_base.den > 0)
+        ? stream->duration * av_q2d(stream->time_base)
+        : (impl.formatCtx->duration > 0
+               ? impl.formatCtx->duration / static_cast<double>(AV_TIME_BASE)
+               : 0.0);
+
+    AVPacket* packet = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    std::vector<float> outputBuffer;
+
+    while (av_read_frame(impl.formatCtx, packet) >= 0) {
+        if (packet->stream_index == impl.streamIndex) {
+            if (avcodec_send_packet(impl.codecCtx, packet) == 0) {
+                while (avcodec_receive_frame(impl.codecCtx, frame) == 0) {
+                    int maxOutSamples = swr_get_out_samples(impl.swrCtx, frame->nb_samples);
+                    outputBuffer.resize(static_cast<std::size_t>(maxOutSamples) * outInfo.channelCount);
+
+                    uint8_t* outPtr = reinterpret_cast<uint8_t*>(outputBuffer.data());
+                    int convertedSamples = swr_convert(
+                        impl.swrCtx, &outPtr, maxOutSamples,
+                        const_cast<const uint8_t**>(frame->data), frame->nb_samples);
+
+                    if (convertedSamples > 0 && onSamples) {
+                        onSamples(outputBuffer.data(), convertedSamples);
+                    }
+                }
+            }
+        }
+        av_packet_unref(packet);
+    }
+
+    // Flush any samples still buffered inside the resampler itself.
+    int flushSamples = swr_get_out_samples(impl.swrCtx, 0);
+    if (flushSamples > 0) {
+        outputBuffer.resize(static_cast<std::size_t>(flushSamples) * outInfo.channelCount);
+        uint8_t* outPtr = reinterpret_cast<uint8_t*>(outputBuffer.data());
+        int converted = swr_convert(impl.swrCtx, &outPtr, flushSamples, nullptr, 0);
+        if (converted > 0 && onSamples) {
+            onSamples(outputBuffer.data(), converted);
+        }
+    }
+
+    av_frame_free(&frame);
+    av_packet_free(&packet);
+    impl.cleanup();
+
+    return true;
+}
+
+} // namespace lyric::core

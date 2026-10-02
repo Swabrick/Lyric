@@ -3,18 +3,17 @@
 
 add_executable(lyric_tests
     core/RingBufferTest.cpp
-)
-
-target_include_directories(lyric_tests
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
+    core/EqualizerTest.cpp
 )
 
 target_link_libraries(lyric_tests
     PRIVATE
+        lyric_core
         GTest::gtest
         GTest::gtest_main
 )
+
+copy_runtime_dependencies(lyric_tests)
 
 # Registers each TEST()/TEST_F() as its own CTest test, so `ctest` and
 # VS Code's Test Explorer both see them individually instead of as one

@@ -20,6 +20,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ---- Our own CMake helper modules (cmake/) ----
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+include(CopyRuntimeDependencies)  # provides copy_runtime_dependencies(<target>)
+
 # ---- Dependencies ----
 
 # Qt6: UI framework (Module 5)
@@ -55,7 +59,6 @@ enable_testing()
 # ---- Subdirectories ----
 add_subdirectory(src)
 
-# tests/ now exists as of this batch of files.
 if(EXISTS "${CMAKE_SOURCE_DIR}/tests/CMakeLists.txt")
     add_subdirectory(tests)
 endif()

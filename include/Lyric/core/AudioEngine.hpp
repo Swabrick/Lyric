@@ -2,6 +2,7 @@
 
 #include "Lyric/core/AudioOutput.hpp"
 #include "Lyric/core/BS2B.hpp"
+#include "Lyric/core/Crossfader.hpp"
 #include "Lyric/core/Equalizer.hpp"
 #include "Lyric/core/RingBuffer.hpp"
 
@@ -15,22 +16,21 @@
 namespace lyric::core {
 
 /// Plays a queue of audio files back to back through the full Module 1
-/// pipeline: FFmpeg decode -> Equalizer -> BS2B crossfeed -> miniaudio
-/// output. This first version plays tracks SEQUENTIALLY, one after
-/// another, with no deliberate overlap - real crossfade blending between
-/// tracks is a planned follow-up once this simpler version is proven
-/// solid.
+/// pipeline: FFmpeg decode -> equal-power crossfade blend -> Equalizer ->
+/// BS2B crossfeed -> miniaudio output.
 ///
-/// Despite having no explicit crossfade yet, playback between queued
-/// tracks is still gap-free: every track's processed samples are pushed
-/// into the SAME continuous output buffer, so no silence gets inserted
-/// between them - there's just no deliberate blend/overlap either.
+/// Once fewer than `crossfadeDurationSeconds()` worth of frames remain in
+/// the currently playing track, the next queued track starts decoding
+/// concurrently on its own thread, and the final stretch of audio is a
+/// real blend of the outgoing track's tail and the incoming track's head
+/// - not just a hard cut. EQ and BS2B run once, on the already-blended
+/// signal, so there's only ever one shared filter instance touched by one
+/// thread at a time (no risk of two tracks fighting over the same filter
+/// state).
 ///
 /// KNOWN LIMITATION: all queued tracks are expected to share the sample
 /// rate/channel count passed to prepare() - there's no per-track
-/// resampling or channel remapping yet. That's planned alongside the real
-/// crossfade engine, which needs tracks on a common format anyway in
-/// order to blend them.
+/// resampling or channel remapping yet.
 class AudioEngine {
 public:
     AudioEngine();
@@ -48,8 +48,8 @@ public:
     /// or during playback.
     void enqueue(const std::string& path);
 
-    /// Removes every not-yet-played track from the queue. Does not affect
-    /// whatever is currently playing.
+    /// Removes every not-yet-started track from the queue. Does not
+    /// affect whatever is currently playing or already-started crossfade.
     void clearQueue();
 
     /// Starts playback: opens the output device and begins working
@@ -58,15 +58,19 @@ public:
     /// open.
     bool start();
 
-    /// Stops playback as soon as possible - does NOT wait for the
-    /// current track to finish decoding, thanks to AudioDecoder's
-    /// cancellation hook - and closes the output device. Safe to call
-    /// even if start() was never called.
+    /// Stops playback as soon as possible - does not wait for in-flight
+    /// decoding to finish, thanks to AudioDecoder's cancellation hook -
+    /// and closes the output device. Safe to call even if start() was
+    /// never called.
     void stop();
 
-    /// True while the engine thread is actively running (whether or not
-    /// it's between tracks right now).
+    /// True while the engine thread is actively running.
     bool isRunning() const;
+
+    /// How many seconds of overlap to blend between consecutive tracks.
+    /// Defaults to 3.0s. Changing this mid-playback only affects the NEXT
+    /// transition, not one already in progress.
+    void setCrossfadeDuration(double seconds);
 
     // ---- DSP controls - thin pass-throughs to the internal chain ----
     void setEqBandGain(int bandIndex, double gainDb);
@@ -80,9 +84,11 @@ private:
     double sampleRate_ = 48000.0;
     int channelCount_ = 2;
     bool prepared_ = false;
+    double crossfadeDurationSeconds_ = 3.0;
 
     Equalizer eq_;
     BS2B bs2b_;
+    Crossfader crossfader_;
     RingBuffer<float> outputBuffer_;
     AudioOutput output_;
 

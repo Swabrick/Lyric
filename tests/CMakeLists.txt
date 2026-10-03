@@ -5,6 +5,7 @@ add_executable(lyric_tests
     core/RingBufferTest.cpp
     core/EqualizerTest.cpp
     core/CrossfadeDspTest.cpp
+    core/CrossfadeTimingTest.cpp
 )
 
 target_link_libraries(lyric_tests

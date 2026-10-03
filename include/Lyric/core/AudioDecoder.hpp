@@ -38,14 +38,23 @@ public:
 
     /// Opens `path`, decodes the whole file synchronously on the calling
     /// thread, and invokes `onSamples` for each decoded block as it's
-    /// produced. Returns false (and logs a reason to stderr) on failure.
+    /// produced. Returns false (and logs a reason to stderr) on genuine
+    /// failure to open/decode; returns true if decoding completed OR was
+    /// stopped early via `shouldContinue` (that's treated as an
+    /// intentional stop, not an error).
     ///
-    /// IMPORTANT: this call blocks until the entire file has been decoded.
+    /// `shouldContinue` is checked once per packet read - return false
+    /// from it to stop decoding early (e.g. the user hit "skip", or a
+    /// caller is just probing a file's format and doesn't need the whole
+    /// thing). Defaults to always-true, i.e. decode the entire file.
+    ///
+    /// IMPORTANT: this call blocks until decoding finishes or is stopped.
     /// Always run it on a dedicated decode thread - never on the audio
     /// callback thread or the UI thread.
     bool decode(const std::string& path,
                 StreamInfo& outInfo,
-                const SampleCallback& onSamples);
+                const SampleCallback& onSamples,
+                const std::function<bool()>& shouldContinue = [] { return true; });
 
 private:
     struct Impl;

@@ -40,7 +40,8 @@ AudioDecoder::~AudioDecoder() {
 
 bool AudioDecoder::decode(const std::string& path,
                            StreamInfo& outInfo,
-                           const SampleCallback& onSamples) {
+                           const SampleCallback& onSamples,
+                           const std::function<bool()>& shouldContinue) {
     Impl& impl = *impl_;
 
     if (avformat_open_input(&impl.formatCtx, path.c_str(), nullptr, nullptr) != 0) {
@@ -111,7 +112,7 @@ bool AudioDecoder::decode(const std::string& path,
     AVFrame* frame = av_frame_alloc();
     std::vector<float> outputBuffer;
 
-    while (av_read_frame(impl.formatCtx, packet) >= 0) {
+    while (shouldContinue() && av_read_frame(impl.formatCtx, packet) >= 0) {
         if (packet->stream_index == impl.streamIndex) {
             if (avcodec_send_packet(impl.codecCtx, packet) == 0) {
                 while (avcodec_receive_frame(impl.codecCtx, frame) == 0) {
@@ -132,14 +133,18 @@ bool AudioDecoder::decode(const std::string& path,
         av_packet_unref(packet);
     }
 
-    // Flush any samples still buffered inside the resampler itself.
-    int flushSamples = swr_get_out_samples(impl.swrCtx, 0);
-    if (flushSamples > 0) {
-        outputBuffer.resize(static_cast<std::size_t>(flushSamples) * outInfo.channelCount);
-        uint8_t* outPtr = reinterpret_cast<uint8_t*>(outputBuffer.data());
-        int converted = swr_convert(impl.swrCtx, &outPtr, flushSamples, nullptr, 0);
-        if (converted > 0 && onSamples) {
-            onSamples(outputBuffer.data(), converted);
+    // Only flush the resampler's trailing samples if we reached the real
+    // end of the file - if shouldContinue() is what stopped us, there's
+    // no "end" to flush, we just stopped early on purpose.
+    if (shouldContinue()) {
+        int flushSamples = swr_get_out_samples(impl.swrCtx, 0);
+        if (flushSamples > 0) {
+            outputBuffer.resize(static_cast<std::size_t>(flushSamples) * outInfo.channelCount);
+            uint8_t* outPtr = reinterpret_cast<uint8_t*>(outputBuffer.data());
+            int converted = swr_convert(impl.swrCtx, &outPtr, flushSamples, nullptr, 0);
+            if (converted > 0 && onSamples) {
+                onSamples(outputBuffer.data(), converted);
+            }
         }
     }
 

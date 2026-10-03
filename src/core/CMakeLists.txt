@@ -6,6 +6,9 @@ add_library(lyric_core STATIC
     AudioDecoder.cpp
     AudioOutput.cpp
     Equalizer.cpp
+    BS2B.cpp
+    Crossfader.cpp
+    AudioEngine.cpp
     ${CMAKE_SOURCE_DIR}/third_party/miniaudio/miniaudio_impl.cpp
 )
 

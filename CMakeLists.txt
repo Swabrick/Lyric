@@ -22,7 +22,7 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # ---- Our own CMake helper modules (cmake/) ----
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
-include(CopyRuntimeDependencies)  # provides copy_runtime_dependencies(<target>)
+include(CopyRuntimeDependencies)  # provides copy_runtime_dependencies_for_targets(...)
 
 # ---- Dependencies ----
 
@@ -62,3 +62,9 @@ add_subdirectory(src)
 if(EXISTS "${CMAKE_SOURCE_DIR}/tests/CMakeLists.txt")
     add_subdirectory(tests)
 endif()
+
+# ---- Runtime DLL deployment ----
+# One combined step, run once after EVERY executable above exists, so
+# there's no risk of several per-target copy steps racing each other
+# during a parallel build (see cmake/CopyRuntimeDependencies.cmake).
+copy_runtime_dependencies_for_targets(lyric lyric_tests lyric_audio_smoketest)

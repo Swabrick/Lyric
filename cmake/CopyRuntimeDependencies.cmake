@@ -1,25 +1,40 @@
-# copy_runtime_dependencies(<target>)
+# copy_runtime_dependencies_for_targets(<target1> [<target2> ...])
 #
-# After <target> is built, resolves every DLL it actually depends on (by
-# walking its import table, restricted to C:/msys64/clang64/bin) and
-# copies each one into the same folder as the .exe.
+# After ALL given targets are built, resolves every DLL any of them
+# depend on (by walking their import tables, restricted to
+# C:/msys64/clang64/bin) and copies each one into the first target's
+# output folder - since all our executables share one output folder,
+# copying there once makes every target runnable.
 #
-# WHY THIS EXISTS: Windows always checks an executable's own folder for
-# DLLs before it checks PATH. This machine has two MSYS2 environments
-# (ucrt64 and clang64) both on PATH, and ucrt64 wins the search order,
-# handing our clang64-built executables incompatible DLLs and crashing
-# them before main() even runs. Copying the correct DLLs next to each
-# .exe makes PATH order irrelevant. This also isn't just a workaround -
-# a real Windows release build has to ship its DLLs alongside the .exe
-# anyway, so this is doing real, necessary work either way.
-function(copy_runtime_dependencies target)
-    add_custom_command(TARGET ${target} POST_BUILD
+# WHY A SINGLE COMBINED STEP (not one per target): doing this per-target
+# let several targets' POST_BUILD copy steps race each other - they all
+# write into the same shared output folder, and a multi-core build runs
+# some of them in parallel, so one target's copy could be mid-write when
+# another checked the folder, intermittently producing CMake's "Multiple
+# conflicting paths found" error. Resolving every target together, in one
+# custom target that only runs once ALL of them are built, removes the
+# race entirely - there's nothing left to run concurrently.
+function(copy_runtime_dependencies_for_targets)
+    if(NOT ARGC)
+        message(FATAL_ERROR "copy_runtime_dependencies_for_targets: no targets given")
+    endif()
+
+    set(targetFileExprs "")
+    foreach(target IN LISTS ARGV)
+        list(APPEND targetFileExprs "$<TARGET_FILE:${target}>")
+    endforeach()
+    list(JOIN targetFileExprs "|" targetFilesJoined)
+
+    list(GET ARGV 0 firstTarget)
+
+    add_custom_target(copy_runtime_dlls ALL
         COMMAND ${CMAKE_COMMAND}
-            -DTARGET_EXE=$<TARGET_FILE:${target}>
+            "-DTARGET_EXES=${targetFilesJoined}"
             -DSEARCH_DIR=C:/msys64/clang64/bin
-            -DOUTPUT_DIR=$<TARGET_FILE_DIR:${target}>
+            "-DOUTPUT_DIR=$<TARGET_FILE_DIR:${firstTarget}>"
             -P ${CMAKE_SOURCE_DIR}/cmake/CopyRuntimeDependenciesScript.cmake
-        COMMENT "Copying runtime DLLs for ${target}"
+        DEPENDS ${ARGV}
+        COMMENT "Copying runtime DLLs for: ${ARGV}"
         VERBATIM
     )
 endfunction()

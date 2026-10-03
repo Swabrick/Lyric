@@ -4,6 +4,7 @@
 add_executable(lyric_tests
     core/RingBufferTest.cpp
     core/EqualizerTest.cpp
+    core/CrossfadeDspTest.cpp
 )
 
 target_link_libraries(lyric_tests
@@ -13,7 +14,9 @@ target_link_libraries(lyric_tests
         GTest::gtest_main
 )
 
-copy_runtime_dependencies(lyric_tests)
+# NOTE: DLL deployment for this target is handled once, for all
+# executables together, at the end of the root CMakeLists.txt - see
+# cmake/CopyRuntimeDependencies.cmake for why it's done that way.
 
 # Registers each TEST()/TEST_F() as its own CTest test, so `ctest` and
 # VS Code's Test Explorer both see them individually instead of as one

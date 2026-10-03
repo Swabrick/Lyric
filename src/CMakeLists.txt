@@ -22,7 +22,9 @@ target_link_libraries(lyric
         Qt6::Quick
 )
 
-copy_runtime_dependencies(lyric)
+# NOTE: DLL deployment for this target is handled once, for all
+# executables together, at the end of the root CMakeLists.txt - see
+# cmake/CopyRuntimeDependencies.cmake for why it's done that way.
 
 # NOTE: we are NOT setting WIN32_EXECUTABLE here yet, so a console window
 # stays open alongside the app - useful for seeing std::cerr/qDebug output

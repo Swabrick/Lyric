@@ -12,4 +12,6 @@ target_link_libraries(lyric_audio_smoketest
         lyric_core
 )
 
-copy_runtime_dependencies(lyric_audio_smoketest)
+# NOTE: DLL deployment for this target is handled once, for all
+# executables together, at the end of the root CMakeLists.txt - see
+# cmake/CopyRuntimeDependencies.cmake for why it's done that way.

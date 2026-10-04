@@ -6,6 +6,9 @@ add_executable(lyric_tests
     core/EqualizerTest.cpp
     core/CrossfadeDspTest.cpp
     core/CrossfadeTimingTest.cpp
+    core/Sha256Test.cpp
+    core/TrackIdentityTest.cpp
+    core/ShuffleDatabaseTest.cpp
 )
 
 target_link_libraries(lyric_tests

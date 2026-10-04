@@ -9,6 +9,9 @@ add_library(lyric_core STATIC
     BS2B.cpp
     Crossfader.cpp
     AudioEngine.cpp
+    Sha256.cpp
+    TrackIdentity.cpp
+    ShuffleDatabase.cpp
     ${CMAKE_SOURCE_DIR}/third_party/miniaudio/miniaudio_impl.cpp
 )
 
@@ -24,6 +27,7 @@ target_link_libraries(lyric_core
         PkgConfig::AVFORMAT
         PkgConfig::AVUTIL
         PkgConfig::SWRESAMPLE
+        SQLite::SQLite3
 )
 
 # miniaudio talks to WASAPI directly, but on some MinGW/Clang setups still

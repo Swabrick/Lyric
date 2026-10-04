@@ -9,6 +9,7 @@ add_executable(lyric_tests
     core/Sha256Test.cpp
     core/TrackIdentityTest.cpp
     core/ShuffleDatabaseTest.cpp
+    core/ShuffleEngineTest.cpp
 )
 
 target_link_libraries(lyric_tests

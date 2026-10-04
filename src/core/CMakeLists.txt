@@ -12,6 +12,7 @@ add_library(lyric_core STATIC
     Sha256.cpp
     TrackIdentity.cpp
     ShuffleDatabase.cpp
+    ShuffleEngine.cpp
     ${CMAKE_SOURCE_DIR}/third_party/miniaudio/miniaudio_impl.cpp
 )
 

@@ -1,9 +1,10 @@
 # This started as a smoke-test executable for Qt6 alone. It's still that,
-# plus now pulls in the reusable engine library (core/) and throwaway
-# command-line test harnesses (tools/). Real module sources get added to
-# the `lyric` target itself as the UI grows to actually use them.
+# plus now pulls in the reusable engine libraries (core/, video/) and
+# throwaway command-line test harnesses (tools/). Real module sources get
+# added to the `lyric` target itself as the UI grows to actually use them.
 
 add_subdirectory(core)
+add_subdirectory(video)
 add_subdirectory(tools)
 
 qt_add_executable(lyric

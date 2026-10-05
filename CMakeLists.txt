@@ -41,8 +41,29 @@ include(GoogleTest)  # provides gtest_discover_tests(), used in tests/CMakeLists
 # files go through PkgConfig instead of find_package().
 find_package(PkgConfig REQUIRED)
 
-# libmpv: video playback backend (Module 3 only - see docs/adr/0001)
-pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
+# libmpv: video playback backend (Module 3 - see docs/adr/0001).
+#
+# NOT using pkg_check_modules here: MSYS2's mpv.pc ships with a known
+# packaging quirk where its paths don't auto-correct to the real install
+# location the way our other .pc-based dependencies did (CMake reports
+# "includes non-existent path ... /clang64/include" - a documented MSYS2
+# issue, not something wrong on our end). Locating the header and import
+# library directly sidesteps the broken .pc file entirely.
+find_path(MPV_INCLUDE_DIR mpv/client.h PATHS "C:/msys64/clang64/include")
+find_library(MPV_LIBRARY NAMES mpv PATHS "C:/msys64/clang64/lib")
+
+if(NOT MPV_INCLUDE_DIR OR NOT MPV_LIBRARY)
+    message(FATAL_ERROR "Could not find libmpv - checked C:/msys64/clang64/include and C:/msys64/clang64/lib")
+endif()
+
+# Named to match what pkg_check_modules(... IMPORTED_TARGET) would have
+# produced, so every other CMakeLists.txt that links against
+# PkgConfig::MPV needs zero changes.
+add_library(PkgConfig::MPV INTERFACE IMPORTED)
+set_target_properties(PkgConfig::MPV PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${MPV_INCLUDE_DIR}"
+    INTERFACE_LINK_LIBRARIES "${MPV_LIBRARY}"
+)
 
 # FFTW3: FFT/DSP (Module 1's spectrum analysis / visualizer)
 pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
@@ -67,4 +88,4 @@ endif()
 # One combined step, run once after EVERY executable above exists, so
 # there's no risk of several per-target copy steps racing each other
 # during a parallel build (see cmake/CopyRuntimeDependencies.cmake).
-copy_runtime_dependencies_for_targets(lyric lyric_tests lyric_audio_smoketest)
+copy_runtime_dependencies_for_targets(lyric lyric_tests lyric_audio_smoketest lyric_video_smoketest)

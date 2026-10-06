@@ -88,4 +88,4 @@ endif()
 # One combined step, run once after EVERY executable above exists, so
 # there's no risk of several per-target copy steps racing each other
 # during a parallel build (see cmake/CopyRuntimeDependencies.cmake).
-copy_runtime_dependencies_for_targets(lyric lyric_tests lyric_audio_smoketest lyric_video_smoketest)
+copy_runtime_dependencies_for_targets(lyric lyric_tests lyric_audio_smoketest lyric_video_smoketest lyric_series_smoketest)

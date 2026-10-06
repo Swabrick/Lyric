@@ -21,6 +21,15 @@ target_link_libraries(lyric_video_smoketest
         lyric_video
 )
 
+add_executable(lyric_series_smoketest
+    series_smoketest.cpp
+)
+
+target_link_libraries(lyric_series_smoketest
+    PRIVATE
+        lyric_series
+)
+
 # NOTE: DLL deployment for these targets is handled once, for all
 # executables together, at the end of the root CMakeLists.txt - see
 # cmake/CopyRuntimeDependencies.cmake for why it's done that way.

@@ -13,6 +13,8 @@ add_executable(lyric_tests
     video/PlaybackStateStoreTest.cpp
     series/FilenameParserTest.cpp
     series/SeriesCatalogueTest.cpp
+    series/QualityAnalyzerTest.cpp
+    series/MediaProbeTest.cpp
 )
 
 target_link_libraries(lyric_tests

@@ -5,6 +5,7 @@
 
 add_subdirectory(core)
 add_subdirectory(video)
+add_subdirectory(series)
 add_subdirectory(tools)
 
 qt_add_executable(lyric

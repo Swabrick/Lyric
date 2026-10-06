@@ -10,11 +10,16 @@ add_executable(lyric_tests
     core/TrackIdentityTest.cpp
     core/ShuffleDatabaseTest.cpp
     core/ShuffleEngineTest.cpp
+    video/PlaybackStateStoreTest.cpp
+    series/FilenameParserTest.cpp
+    series/SeriesCatalogueTest.cpp
 )
 
 target_link_libraries(lyric_tests
     PRIVATE
         lyric_core
+        lyric_video
+        lyric_series
         GTest::gtest
         GTest::gtest_main
 )

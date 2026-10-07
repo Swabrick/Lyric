@@ -8,6 +8,7 @@ add_library(lyric_core STATIC
     Equalizer.cpp
     BS2B.cpp
     Crossfader.cpp
+    LoudnessMeter.cpp
     AudioEngine.cpp
     Sha256.cpp
     TrackIdentity.cpp

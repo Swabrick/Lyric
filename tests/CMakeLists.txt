@@ -6,6 +6,7 @@ add_executable(lyric_tests
     core/EqualizerTest.cpp
     core/CrossfadeDspTest.cpp
     core/CrossfadeTimingTest.cpp
+    core/LoudnessMeterTest.cpp
     core/Sha256Test.cpp
     core/TrackIdentityTest.cpp
     core/ShuffleDatabaseTest.cpp
@@ -15,6 +16,8 @@ add_executable(lyric_tests
     series/SeriesCatalogueTest.cpp
     series/QualityAnalyzerTest.cpp
     series/MediaProbeTest.cpp
+    visual/KMeansTest.cpp
+    visual/SpectrumAnalyzerTest.cpp
 )
 
 target_link_libraries(lyric_tests
@@ -22,6 +25,7 @@ target_link_libraries(lyric_tests
         lyric_core
         lyric_video
         lyric_series
+        lyric_visual
         GTest::gtest
         GTest::gtest_main
 )

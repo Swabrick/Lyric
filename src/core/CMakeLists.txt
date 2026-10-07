@@ -9,6 +9,8 @@ add_library(lyric_core STATIC
     BS2B.cpp
     Crossfader.cpp
     LoudnessMeter.cpp
+    InputStreams.cpp
+    PluginLoader.cpp
     AudioEngine.cpp
     Sha256.cpp
     TrackIdentity.cpp
@@ -30,6 +32,7 @@ target_link_libraries(lyric_core
         PkgConfig::AVUTIL
         PkgConfig::SWRESAMPLE
         SQLite::SQLite3
+        ${CMAKE_DL_LIBS}   # dlopen() on Linux; empty on Windows
 )
 
 # miniaudio talks to WASAPI directly, but on some MinGW/Clang setups still

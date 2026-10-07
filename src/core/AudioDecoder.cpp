@@ -1,20 +1,56 @@
 #include "Lyric/core/AudioDecoder.hpp"
 
+#include "Lyric/core/InputStreams.hpp"
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswresample/swresample.h>
 }
 
+#include <cstdint>
 #include <iostream>
 #include <vector>
 
 namespace lyric::core {
 
+namespace {
+
+constexpr int kIoBufferSize = 32 * 1024;
+
+// FFmpeg calls these two functions to pull bytes from our IInputStream.
+// `opaque` is the IInputStream* we handed to avio_alloc_context().
+int readPacket(void* opaque, std::uint8_t* buffer, int size) {
+    auto* stream = static_cast<IInputStream*>(opaque);
+    const std::size_t got = stream->read(buffer, static_cast<std::size_t>(size));
+    return got == 0 ? AVERROR_EOF : static_cast<int>(got);
+}
+
+std::int64_t seekPacket(void* opaque, std::int64_t offset, int whence) {
+    auto* stream = static_cast<IInputStream*>(opaque);
+
+    // FFmpeg asks "how big are you?" with this special flag instead of a seek.
+    if (whence & AVSEEK_SIZE) {
+        return stream->getLength();  // -1 means unknown, which FFmpeg understands
+    }
+
+    SeekOrigin origin = SeekOrigin::Begin;
+    switch (whence & ~AVSEEK_FORCE) {
+        case SEEK_SET: origin = SeekOrigin::Begin; break;
+        case SEEK_CUR: origin = SeekOrigin::Current; break;
+        case SEEK_END: origin = SeekOrigin::End; break;
+        default: return -1;
+    }
+    return stream->seek(offset, origin) ? stream->tell() : -1;
+}
+
+} // namespace
+
 struct AudioDecoder::Impl {
     AVFormatContext* formatCtx = nullptr;
     AVCodecContext* codecCtx = nullptr;
     SwrContext* swrCtx = nullptr;
+    AVIOContext* ioCtx = nullptr;  // our custom reader; FFmpeg does NOT free it for us
     int streamIndex = -1;
 
     void cleanup() {
@@ -27,25 +63,66 @@ struct AudioDecoder::Impl {
         if (formatCtx) {
             avformat_close_input(&formatCtx);
         }
+        if (ioCtx) {
+            av_freep(&ioCtx->buffer);  // FFmpeg may have swapped the buffer, so free ITS pointer
+            avio_context_free(&ioCtx);
+        }
         streamIndex = -1;
     }
 };
 
-AudioDecoder::AudioDecoder() : impl_(new Impl()) {}
+AudioDecoder::AudioDecoder() : impl_(std::make_unique<Impl>()) {}
 
 AudioDecoder::~AudioDecoder() {
     impl_->cleanup();
-    delete impl_;
 }
 
 bool AudioDecoder::decode(const std::string& path,
                            StreamInfo& outInfo,
                            const SampleCallback& onSamples,
                            const std::function<bool()>& shouldContinue) {
-    Impl& impl = *impl_;
+    auto stream = FileInputStream::open(path);
+    if (!stream) {
+        std::cerr << "AudioDecoder: could not open '" << path << "'\n";
+        return false;
+    }
+    return decode(*stream, outInfo, onSamples, shouldContinue);
+}
 
+bool AudioDecoder::decode(IInputStream& input,
+                           StreamInfo& outInfo,
+                           const SampleCallback& onSamples,
+                           const std::function<bool()>& shouldContinue) {
+    Impl& impl = *impl_;
+    impl.cleanup();  // safe if this decoder object is reused
+    const std::string path = input.name();  // only used in log messages below
+
+    // Wire FFmpeg's I/O to our stream instead of letting it open a file.
+    auto* ioBuffer = static_cast<std::uint8_t*>(av_malloc(kIoBufferSize));
+    if (ioBuffer == nullptr) {
+        std::cerr << "AudioDecoder: out of memory\n";
+        return false;
+    }
+    impl.ioCtx = avio_alloc_context(ioBuffer, kIoBufferSize, 0, &input, readPacket, nullptr,
+                                    input.isSeekable() ? seekPacket : nullptr);
+    if (impl.ioCtx == nullptr) {
+        av_free(ioBuffer);
+        std::cerr << "AudioDecoder: failed to allocate I/O context\n";
+        return false;
+    }
+
+    impl.formatCtx = avformat_alloc_context();
+    if (impl.formatCtx == nullptr) {
+        impl.cleanup();
+        return false;
+    }
+    impl.formatCtx->pb = impl.ioCtx;
+
+    // The name is passed only as a hint (its extension helps format
+    // detection); no file is opened by FFmpeg since `pb` is already set.
     if (avformat_open_input(&impl.formatCtx, path.c_str(), nullptr, nullptr) != 0) {
         std::cerr << "AudioDecoder: could not open '" << path << "'\n";
+        impl.cleanup();
         return false;
     }
 

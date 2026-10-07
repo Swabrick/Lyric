@@ -1,0 +1,1 @@
+This is a plain text file, not a shared library. The plugin loader test uses it to check that non-library files are rejected with a clear error.

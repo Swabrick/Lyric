@@ -7,6 +7,8 @@ add_executable(lyric_tests
     core/CrossfadeDspTest.cpp
     core/CrossfadeTimingTest.cpp
     core/LoudnessMeterTest.cpp
+    core/InputStreamTest.cpp
+    core/PluginLoaderTest.cpp
     core/Sha256Test.cpp
     core/TrackIdentityTest.cpp
     core/ShuffleDatabaseTest.cpp
@@ -28,6 +30,37 @@ target_link_libraries(lyric_tests
         lyric_visual
         GTest::gtest
         GTest::gtest_main
+)
+
+# Lets tests write `#include "support/WavWriter.hpp"`.
+target_include_directories(lyric_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# ---- Example plugins used by PluginLoaderTest ----
+# Two shared libraries built from the same source: a normal one, and one
+# that lies about its API version so the host's version check can be tested.
+add_library(lyric_test_plugin MODULE plugin/TestGainPlugin.cpp)
+add_library(lyric_test_plugin_badversion MODULE plugin/TestGainPlugin.cpp)
+target_compile_definitions(lyric_test_plugin_badversion PRIVATE LYRIC_TEST_PLUGIN_BAD_VERSION)
+# They get their OWN output folder, not bin/: the DLL-deployment step at the
+# end of the root CMakeLists.txt deletes every *.dll in bin/ before copying
+# the runtime DLLs back in (to clear out stale ones), which would delete the
+# plugins too. A loaded plugin still finds libc++ etc. in bin/ because
+# Windows searches the host executable's folder for a DLL's dependencies.
+foreach(plugin_target lyric_test_plugin lyric_test_plugin_badversion)
+    target_include_directories(${plugin_target} PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    set_target_properties(${plugin_target} PROPERTIES
+        PREFIX ""
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins"
+    )
+endforeach()
+add_dependencies(lyric_tests lyric_test_plugin lyric_test_plugin_badversion)
+
+# Tell the tests where the plugins (and a text file that is NOT a plugin) are.
+target_compile_definitions(lyric_tests PRIVATE
+    LYRIC_TEST_PLUGIN_PATH="$<TARGET_FILE:lyric_test_plugin>"
+    LYRIC_TEST_PLUGIN_BAD_VERSION_PATH="$<TARGET_FILE:lyric_test_plugin_badversion>"
+    LYRIC_TEST_NOT_A_PLUGIN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/plugin/not_a_plugin.txt"
 )
 
 # NOTE: DLL deployment for this target is handled once, for all

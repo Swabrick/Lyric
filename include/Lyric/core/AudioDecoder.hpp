@@ -1,6 +1,9 @@
 #pragma once
 
+#include "Lyric/core/IInputStream.hpp"
+
 #include <functional>
+#include <memory>
 #include <string>
 
 namespace lyric::core {
@@ -31,7 +34,7 @@ public:
     using SampleCallback = std::function<void(const float* interleaved, int sampleCount)>;
 
     AudioDecoder();
-    ~AudioDecoder();
+    ~AudioDecoder();  // defined in the .cpp, where Impl is a complete type
 
     AudioDecoder(const AudioDecoder&) = delete;
     AudioDecoder& operator=(const AudioDecoder&) = delete;
@@ -56,9 +59,20 @@ public:
                 const SampleCallback& onSamples,
                 const std::function<bool()>& shouldContinue = [] { return true; });
 
+    /// Same as above, but reads the bytes from any IInputStream instead of
+    /// a file path - a local file, a memory buffer, or (in future) an HLS
+    /// download or torrent. The caller keeps ownership and must keep the
+    /// stream alive until this call returns. The path-based overload is a
+    /// thin wrapper around this one, so every decode goes through the
+    /// same stream abstraction.
+    bool decode(IInputStream& stream,
+                StreamInfo& outInfo,
+                const SampleCallback& onSamples,
+                const std::function<bool()>& shouldContinue = [] { return true; });
+
 private:
     struct Impl;
-    Impl* impl_;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace lyric::core

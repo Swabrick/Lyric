@@ -9,6 +9,10 @@ add_executable(lyric_tests
     core/LoudnessMeterTest.cpp
     core/InputStreamTest.cpp
     core/PluginLoaderTest.cpp
+    core/TempoAnalyzerTest.cpp
+    core/KeyAnalyzerTest.cpp
+    core/TrackAnalyzerTest.cpp
+    core/TransitionPlannerTest.cpp
     core/Sha256Test.cpp
     core/TrackIdentityTest.cpp
     core/ShuffleDatabaseTest.cpp

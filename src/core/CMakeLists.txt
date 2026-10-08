@@ -11,6 +11,11 @@ add_library(lyric_core STATIC
     LoudnessMeter.cpp
     InputStreams.cpp
     PluginLoader.cpp
+    Fft.cpp
+    TempoAnalyzer.cpp
+    KeyAnalyzer.cpp
+    TrackAnalyzer.cpp
+    TransitionPlanner.cpp
     AudioEngine.cpp
     Sha256.cpp
     TrackIdentity.cpp

@@ -36,6 +36,12 @@ void Equalizer::BiquadState::setPeaking(double sampleRate, double centerFrequenc
     a2 = (1.0 - alpha / A) / a0;
 }
 
+void Equalizer::BiquadState::setBypass() {
+    b0 = 1.0;
+    b1 = b2 = a1 = a2 = 0.0;
+    reset();
+}
+
 void Equalizer::BiquadState::reset() {
     x1 = x2 = y1 = y2 = 0.0;
 }
@@ -79,8 +85,21 @@ void Equalizer::rebuildBand(int bandIndex) {
     const double freq = kCenterFrequencies[static_cast<std::size_t>(bandIndex)];
     const double gain = gainsDb_[static_cast<std::size_t>(bandIndex)];
 
+    // A band at or near half the sample rate can't be built: the filter
+    // formulas assume the centre frequency is well below Nyquist, and above
+    // it they produce an UNSTABLE filter whose output explodes to NaN (heard
+    // as silence). That happens for the 8 kHz and 16 kHz bands on files below
+    // about 32 kHz (22.05 kHz music, 8-16 kHz voice recordings). Such a band
+    // has nothing to adjust anyway, so it is bypassed.
+    const bool representable = freq < 0.45 * sampleRate_;
+
     for (auto& bands : channelFilters_) {
-        bands[static_cast<std::size_t>(bandIndex)].setPeaking(sampleRate_, freq, kQ, gain);
+        auto& filter = bands[static_cast<std::size_t>(bandIndex)];
+        if (representable) {
+            filter.setPeaking(sampleRate_, freq, kQ, gain);
+        } else {
+            filter.setBypass();
+        }
     }
 }
 

@@ -15,6 +15,7 @@ add_library(lyric_core STATIC
     TempoAnalyzer.cpp
     KeyAnalyzer.cpp
     TrackAnalyzer.cpp
+    TrackAnalysisCache.cpp
     TransitionPlanner.cpp
     AudioEngine.cpp
     Sha256.cpp

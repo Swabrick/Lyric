@@ -131,21 +131,32 @@ TrackAnalysis TrackAnalyzer::finish() {
     return result;
 }
 
-std::optional<TrackAnalysis> analyzeFile(const std::string& path) {
+std::optional<TrackAnalysis> analyzeFile(const std::string& path,
+                                         const std::function<bool()>& shouldContinue) {
     AudioDecoder decoder;
     AudioDecoder::StreamInfo info;
     std::unique_ptr<TrackAnalyzer> analyzer;
+    bool cancelled = false;
 
     // Same trick as measureFileLoudness(): the decoder fills `info` before
     // the first callback, so the analyser can be built on the first block.
-    const bool ok = decoder.decode(path, info, [&](const float* samples, int frames) {
-        if (!analyzer) {
-            analyzer = std::make_unique<TrackAnalyzer>(info.sampleRate, info.channelCount);
-        }
-        analyzer->process(samples, static_cast<std::size_t>(frames));
-    });
+    const bool ok = decoder.decode(
+        path, info,
+        [&](const float* samples, int frames) {
+            if (!analyzer) {
+                analyzer = std::make_unique<TrackAnalyzer>(info.sampleRate, info.channelCount);
+            }
+            analyzer->process(samples, static_cast<std::size_t>(frames));
+        },
+        [&]() {
+            if (!shouldContinue()) {
+                cancelled = true;
+                return false;
+            }
+            return true;
+        });
 
-    if (!ok || !analyzer) {
+    if (cancelled || !ok || !analyzer) {
         return std::nullopt;
     }
     return analyzer->finish();

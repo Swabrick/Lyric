@@ -44,6 +44,7 @@ private:
         double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
 
         void setPeaking(double sampleRate, double centerFrequencyHz, double q, double gainDb);
+        void setBypass();  // pass audio through unchanged
         void reset();
         float process(float input);
     };

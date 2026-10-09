@@ -4,6 +4,7 @@
 #include "Lyric/core/LoudnessMeter.hpp"
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -68,7 +69,10 @@ private:
 };
 
 /// Decodes the file at `path` and analyses it. Blocking and CPU-heavy: run
-/// on a worker thread. Returns std::nullopt if it can't be decoded.
-std::optional<TrackAnalysis> analyzeFile(const std::string& path);
+/// on a worker thread. Returns std::nullopt if it can't be decoded, or if
+/// `shouldContinue` returned false part-way (a cancelled, half-finished
+/// analysis is never returned).
+std::optional<TrackAnalysis> analyzeFile(const std::string& path,
+                                         const std::function<bool()>& shouldContinue = [] { return true; });
 
 } // namespace lyric::core

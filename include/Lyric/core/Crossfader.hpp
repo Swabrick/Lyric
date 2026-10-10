@@ -20,6 +20,9 @@ public:
     /// True once start() has been called and the fade hasn't finished yet.
     bool isActive() const;
 
+    /// Abandons a fade in progress (used when the user skips mid-fade).
+    void reset();
+
     /// How many frames (not interleaved floats) remain in the fade.
     int remainingSamples() const;
 

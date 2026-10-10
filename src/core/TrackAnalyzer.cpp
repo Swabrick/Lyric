@@ -1,6 +1,7 @@
 #include "Lyric/core/TrackAnalyzer.hpp"
 
 #include "Lyric/core/AudioDecoder.hpp"
+#include "Lyric/core/Energy.hpp"
 #include "Lyric/core/TempoAnalyzer.hpp"
 
 #include <algorithm>
@@ -128,6 +129,10 @@ TrackAnalysis TrackAnalyzer::finish() {
     // --- Key: how the track starts and how it ends ---
     result.openingKey = estimateKey(s.head, s.analysisRate);
     result.closingKey = estimateKey(tail, s.analysisRate);
+
+    // --- Energy: loudness + tempo + how busy the opening is ---
+    result.activity = meanOnsetStrength(s.head, s.analysisRate);
+    result.energy = computeEnergy(result.loudnessLufs, result.bpm, result.bpmConfidence, result.activity);
     return result;
 }
 

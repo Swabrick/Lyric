@@ -8,6 +8,8 @@ extern "C" {
 #include <libswresample/swresample.h>
 }
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <vector>
@@ -80,19 +82,21 @@ AudioDecoder::~AudioDecoder() {
 bool AudioDecoder::decode(const std::string& path,
                            StreamInfo& outInfo,
                            const SampleCallback& onSamples,
-                           const std::function<bool()>& shouldContinue) {
+                           const std::function<bool()>& shouldContinue,
+                           double startSeconds) {
     auto stream = FileInputStream::open(path);
     if (!stream) {
         std::cerr << "AudioDecoder: could not open '" << path << "'\n";
         return false;
     }
-    return decode(*stream, outInfo, onSamples, shouldContinue);
+    return decode(*stream, outInfo, onSamples, shouldContinue, startSeconds);
 }
 
 bool AudioDecoder::decode(IInputStream& input,
                            StreamInfo& outInfo,
                            const SampleCallback& onSamples,
-                           const std::function<bool()>& shouldContinue) {
+                           const std::function<bool()>& shouldContinue,
+                           double startSeconds) {
     Impl& impl = *impl_;
     impl.cleanup();  // safe if this decoder object is reused
     const std::string path = input.name();  // only used in log messages below
@@ -185,6 +189,25 @@ bool AudioDecoder::decode(IInputStream& input,
                ? impl.formatCtx->duration / static_cast<double>(AV_TIME_BASE)
                : 0.0);
 
+    // --- Optional start position -------------------------------------
+    // `nextPositionSeconds` is where the NEXT decoded sample sits in the
+    // track. After a successful seek the first frame's timestamp tells us
+    // where the demuxer really landed (it lands on or before the target);
+    // everything before `seekTarget` is then dropped.
+    const double seekTarget = std::max(0.0, startSeconds);
+    double nextPositionSeconds = 0.0;
+    bool awaitingFirstFrameAfterSeek = false;
+    if (seekTarget > 0.0) {
+        const std::int64_t ts = static_cast<std::int64_t>(seekTarget * AV_TIME_BASE);
+        if (av_seek_frame(impl.formatCtx, -1, ts, AVSEEK_FLAG_BACKWARD) >= 0) {
+            avcodec_flush_buffers(impl.codecCtx);
+            awaitingFirstFrameAfterSeek = true;
+        }
+        // If the seek failed we simply decode from the start and discard.
+    }
+    const double streamStartSeconds =
+        (stream->start_time != AV_NOPTS_VALUE) ? stream->start_time * av_q2d(stream->time_base) : 0.0;
+
     AVPacket* packet = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
     std::vector<float> outputBuffer;
@@ -201,8 +224,24 @@ bool AudioDecoder::decode(IInputStream& input,
                         impl.swrCtx, &outPtr, maxOutSamples,
                         const_cast<const uint8_t**>(frame->data), frame->nb_samples);
 
-                    if (convertedSamples > 0 && onSamples) {
-                        onSamples(outputBuffer.data(), convertedSamples);
+                    if (awaitingFirstFrameAfterSeek) {
+                        awaitingFirstFrameAfterSeek = false;
+                        nextPositionSeconds = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
+                            ? frame->best_effort_timestamp * av_q2d(stream->time_base) - streamStartSeconds
+                            : seekTarget;
+                    }
+
+                    // Drop the samples that lie before the requested start.
+                    int skip = 0;
+                    if (nextPositionSeconds < seekTarget) {
+                        skip = static_cast<int>(std::lround((seekTarget - nextPositionSeconds) * outInfo.sampleRate));
+                        skip = std::min(skip, std::max(convertedSamples, 0));
+                    }
+                    nextPositionSeconds += static_cast<double>(frame->nb_samples) / outInfo.sampleRate;
+
+                    if (convertedSamples > skip && onSamples) {
+                        onSamples(outputBuffer.data() + static_cast<std::size_t>(skip) * outInfo.channelCount,
+                                  convertedSamples - skip);
                     }
                 }
             }

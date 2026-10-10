@@ -262,6 +262,18 @@ std::optional<TempoEstimate> estimateTempo(const std::vector<float>& mono, doubl
     return estimate;
 }
 
+double meanOnsetStrength(const std::vector<float>& mono, double sampleRate) {
+    const Envelope env = computeOnsetEnvelope(mono, sampleRate);
+    if (env.values.empty()) {
+        return 0.0;
+    }
+    double sum = 0.0;
+    for (double v : env.values) {
+        sum += v;
+    }
+    return sum / static_cast<double>(env.values.size());
+}
+
 std::optional<double> estimateBeatPhase(const std::vector<float>& mono, double sampleRate,
                                         double beatPeriodSeconds) {
     if (beatPeriodSeconds <= 0.0) {

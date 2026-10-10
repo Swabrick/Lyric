@@ -27,6 +27,9 @@ public:
         return output_.start(source, sampleRate, channelCount);
     }
     void stop() override { output_.stop(); }
+    void setPaused(bool paused) override { output_.setPaused(paused); }
+    void setVolume(float linearGain) override { output_.setVolume(linearGain); }
+    void discardBuffered() override { output_.discardBuffered(); }
 
 private:
     AudioOutput output_;
@@ -81,15 +84,6 @@ bool popFrameOrFinished(RingBuffer<float>& buffer, float* outFrame, int channelC
     return true;
 }
 
-void pushFrameBlocking(RingBuffer<float>& buffer, const float* frame, int channelCount,
-                       const std::atomic<bool>& stopRequested) {
-    for (int ch = 0; ch < channelCount; ++ch) {
-        while (!buffer.push(frame[ch]) && !stopRequested) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-    }
-}
-
 std::string describeSeconds(double seconds) {
     std::ostringstream text;
     text.setf(std::ios::fixed);
@@ -100,10 +94,11 @@ std::string describeSeconds(double seconds) {
 
 } // namespace
 
-AudioEngine::AudioEngine() : outputBuffer_(kOutputBufferCapacity), sink_(std::make_unique<DeviceSink>()) {}
+AudioEngine::AudioEngine()
+    : outputBuffer_(kOutputBufferCapacity), sink_(std::make_unique<DeviceSink>()), history_(kHistoryFrames, 0.0f) {}
 
 AudioEngine::AudioEngine(std::unique_ptr<IAudioSink> sink)
-    : outputBuffer_(kOutputBufferCapacity), sink_(std::move(sink)) {}
+    : outputBuffer_(kOutputBufferCapacity), sink_(std::move(sink)), history_(kHistoryFrames, 0.0f) {}
 
 AudioEngine::~AudioEngine() {
     stop();
@@ -141,11 +136,27 @@ bool AudioEngine::start() {
         return false;
     }
 
+    // A previous run may have left unplayed audio behind (stop() doesn't wait
+    // for the buffer to drain). The sink is stopped, so we are the only
+    // thread touching the buffer: drop it so it doesn't play before the new track.
+    for (float discarded = 0.0f; outputBuffer_.pop(discarded);) {
+    }
+    {
+        std::lock_guard<std::mutex> lock(markersMutex_);
+        markers_.clear();
+    }
+    seekPending_ = false;
+    skipPending_ = false;
+
     if (!sink_->start(outputBuffer_, static_cast<int>(sampleRate_), channelCount_)) {
         return false;
     }
+    paused_ = false;
+    sink_->setPaused(false);
+    sink_->setVolume(volume_.load());
 
     stopRequested_ = false;
+    started_ = true;
     running_ = true;
     engineThread_ = std::thread(&AudioEngine::runEngineThread, this);
     return true;
@@ -158,10 +169,162 @@ void AudioEngine::stop() {
     }
     sink_->stop();
     running_ = false;
+    started_ = false;
 }
 
 bool AudioEngine::isRunning() const {
     return running_;
+}
+
+void AudioEngine::pause() {
+    paused_ = true;
+    sink_->setPaused(true);
+}
+
+void AudioEngine::resume() {
+    paused_ = false;
+    sink_->setPaused(false);
+}
+
+bool AudioEngine::isPaused() const {
+    return paused_;
+}
+
+void AudioEngine::setVolume(float linearGain) {
+    const float clamped = std::clamp(linearGain, 0.0f, 1.0f);
+    volume_ = clamped;
+    sink_->setVolume(clamped);
+}
+
+float AudioEngine::volume() const {
+    return volume_;
+}
+
+bool AudioEngine::seek(double seconds) {
+    if (!running_) {
+        return false;
+    }
+    seekTargetSeconds_ = std::max(0.0, seconds);
+    seekPending_ = true;
+    return true;
+}
+
+bool AudioEngine::skipToNext() {
+    if (!running_) {
+        return false;
+    }
+    resume();  // "next" while paused starts the next track playing
+    skipPending_ = true;
+    return true;
+}
+
+bool AudioEngine::playNow(const std::string& path) {
+    resume();
+    if (running_) {
+        {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            playNowPath_ = path;
+        }
+        skipPending_ = true;
+        return true;
+    }
+    stop();  // joins a finished engine thread and closes the device
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        queue_.push_front(path);
+    }
+    return start();
+}
+
+std::vector<std::string> AudioEngine::queuedPaths() const {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    return {queue_.begin(), queue_.end()};
+}
+
+void AudioEngine::addMarker(std::uint64_t outputFrame, const std::string& path, double sampleRate,
+                            double durationSeconds, long trackFrameAtStart, bool newTrack) {
+    std::lock_guard<std::mutex> lock(markersMutex_);
+    TrackMarker marker;
+    marker.outputFrame = outputFrame;
+    marker.path = path;
+    marker.sampleRate = sampleRate;
+    marker.durationSeconds = durationSeconds;
+    marker.trackFrameAtStart = trackFrameAtStart;
+    if (newTrack || markers_.empty()) {
+        marker.serial = ++serialCounter_;
+    } else {
+        marker.serial = markers_.back().serial;  // a seek: same track, new position
+    }
+    markers_.push_back(std::move(marker));
+}
+
+TransportSnapshot AudioEngine::snapshot() const {
+    TransportSnapshot snap;
+    snap.volume = volume_;
+
+    const std::uint64_t bufferedNow = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
+
+    {
+        std::lock_guard<std::mutex> lock(markersMutex_);
+        if (flushing_) {
+            snap.trackPath = lastView_.trackPath;
+            snap.trackSerial = lastView_.trackSerial;
+            snap.durationSeconds = lastView_.durationSeconds;
+            snap.positionSeconds = lastView_.positionSeconds;
+        } else {
+            const std::uint64_t pushed = framesPushed_.load(std::memory_order_acquire);
+            const std::uint64_t buffered = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
+            const std::uint64_t consumed = pushed > buffered ? pushed - buffered : 0;
+
+            // The audible marker is the last one that has started; anything
+            // before it is history and can go.
+            while (markers_.size() >= 2 && markers_[1].outputFrame <= consumed) {
+                markers_.pop_front();
+            }
+            if (!markers_.empty() && markers_.front().outputFrame <= consumed) {
+                const TrackMarker& m = markers_.front();
+                snap.trackPath = m.path;
+                snap.trackSerial = m.serial;
+                snap.durationSeconds = m.durationSeconds;
+                const double frames =
+                    static_cast<double>(m.trackFrameAtStart) + static_cast<double>(consumed - m.outputFrame);
+                snap.positionSeconds = m.sampleRate > 0.0 ? frames / m.sampleRate : 0.0;
+                if (snap.durationSeconds > 0.0) {
+                    snap.positionSeconds = std::min(snap.positionSeconds, snap.durationSeconds);
+                }
+            }
+            lastView_.trackPath = snap.trackPath;
+            lastView_.trackSerial = snap.trackSerial;
+            lastView_.durationSeconds = snap.durationSeconds;
+            lastView_.positionSeconds = snap.positionSeconds;
+        }
+    }
+
+    if (!started_) {
+        snap.state = TransportSnapshot::State::Idle;
+    } else if (paused_) {
+        snap.state = TransportSnapshot::State::Paused;
+    } else if (!running_ && bufferedNow == 0) {
+        snap.state = TransportSnapshot::State::Finished;
+    } else {
+        snap.state = TransportSnapshot::State::Playing;
+    }
+    return snap;
+}
+
+std::size_t AudioEngine::copyRecentAudio(float* mono, std::size_t frames) const {
+    const std::uint64_t pushed = framesPushed_.load(std::memory_order_acquire);
+    const std::uint64_t bufferedFrames = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
+    const std::uint64_t consumed = pushed > bufferedFrames ? pushed - bufferedFrames : 0;
+
+    const std::size_t real = static_cast<std::size_t>(std::min<std::uint64_t>(frames, consumed));
+    const std::size_t padding = frames - real;
+    std::fill(mono, mono + padding, 0.0f);
+    const std::uint64_t first = consumed - real;
+    for (std::size_t i = 0; i < real; ++i) {
+        mono[padding + i] = history_[static_cast<std::size_t>((first + i) & (kHistoryFrames - 1))];
+    }
+    return real;
 }
 
 void AudioEngine::setCrossfadeDuration(double seconds) {
@@ -203,8 +366,131 @@ void AudioEngine::setBs2bPreset(BS2B::Preset preset) {
 }
 
 void AudioEngine::runEngineThread() {
-    playQueue();  // everything it owns (decode threads, analysis cache) is gone when this returns
+    for (;;) {
+        playQueue();  // returns when the queue is exhausted, on stop, or when a transport request interrupts it
+
+        // Either a request interrupted playQueue(), or the last track has been
+        // fully DECODED while up to several seconds of it are still queued for
+        // the speakers. In the second case stay alive until they have been
+        // heard, so seek / skip / playNow keep working through the final
+        // stretch (otherwise dragging the seek bar near the end of the last
+        // song would silently do nothing).
+        bool runAgain = false;
+        while (!stopRequested_) {
+            if (applyTransportRequest(runAgain)) {
+                break;
+            }
+            if (outputBuffer_.empty()) {
+                break;  // everything has been heard
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (!runAgain || stopRequested_) {
+            break;
+        }
+    }
+    runCache_.reset();
     running_ = false;
+}
+
+bool AudioEngine::applyTransportRequest(bool& runAgain) {
+    const bool skip = skipPending_.exchange(false);
+    const bool seek = seekPending_.exchange(false) && !skip;  // a skip overrides a seek
+    if (!skip && !seek) {
+        return false;
+    }
+
+    // What is audible, and which tracks have ALREADY been mixed into the
+    // output buffer ahead of it. Those must not be lost: they go back in the
+    // queue, because the buffer is about to be thrown away.
+    const std::uint64_t pushed = framesPushed_.load(std::memory_order_acquire);
+    const std::uint64_t bufferedFrames = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
+    const std::uint64_t consumed = pushed > bufferedFrames ? pushed - bufferedFrames : 0;
+
+    std::optional<TrackMarker> audible;
+    std::vector<std::string> alreadyMixed;
+    {
+        std::lock_guard<std::mutex> lock(markersMutex_);
+        std::size_t audibleIndex = markers_.size();
+        for (std::size_t i = 0; i < markers_.size(); ++i) {
+            if (markers_[i].outputFrame <= consumed) {
+                audibleIndex = i;
+            }
+        }
+        if (audibleIndex < markers_.size()) {
+            audible = markers_[audibleIndex];
+        }
+        const std::size_t firstFuture = audibleIndex < markers_.size() ? audibleIndex + 1 : 0;
+        for (std::size_t i = firstFuture; i < markers_.size(); ++i) {
+            if (markers_[i].serial != (audible ? audible->serial : 0)) {
+                alreadyMixed.push_back(markers_[i].path);
+            }
+        }
+        markers_.erase(markers_.begin() + static_cast<std::ptrdiff_t>(firstFuture), markers_.end());
+        if (audible) {
+            serialCounter_ = audible->serial;  // keep serials dense: discarded future tracks never became audible
+        }
+    }
+
+    if (seek && !audible) {
+        return false;  // nothing is audible yet, so there is nothing to seek in
+    }
+
+    double seekTarget = 0.0;
+    if (seek) {
+        seekTarget = std::max(0.0, seekTargetSeconds_.load());
+        if (audible->durationSeconds > 0.0) {
+            seekTarget = std::min(seekTarget, std::max(0.0, audible->durationSeconds - 0.05));
+        }
+    }
+
+    // The flush makes everything queued count as "consumed", which would make
+    // the audible track's position leap forward until the restarted playback
+    // registers its own marker. So: snapshots hold their last view while the
+    // flush runs, then the audible marker is re-anchored at the flush point -
+    // a skip holds the old position, a seek shows its target.
+    {
+        std::lock_guard<std::mutex> lock(markersMutex_);
+        if (seek && audible) {
+            lastView_.positionSeconds = seekTarget;
+        }
+        flushing_ = true;
+    }
+    sink_->discardBuffered();
+    {
+        std::lock_guard<std::mutex> lock(markersMutex_);
+        if (audible && !markers_.empty()) {
+            const long positionFrames =
+                seek ? std::lround(seekTarget * audible->sampleRate)
+                     : audible->trackFrameAtStart + static_cast<long>(consumed - audible->outputFrame);
+            markers_.back().outputFrame = pushed;
+            markers_.back().trackFrameAtStart = positionFrames;
+        }
+        flushing_ = false;
+    }
+
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (skip) {
+        // [playNow track], then what was already mixed in, then the rest of the queue.
+        std::vector<std::string> front;
+        if (playNowPath_) {
+            front.push_back(*playNowPath_);
+            playNowPath_.reset();
+        }
+        front.insert(front.end(), alreadyMixed.begin(), alreadyMixed.end());
+        queue_.insert(queue_.begin(), front.begin(), front.end());
+        runAgain = !queue_.empty();
+        return true;
+    }
+
+    const double target = seekTarget;
+    std::vector<std::string> front{audible->path};
+    front.insert(front.end(), alreadyMixed.begin(), alreadyMixed.end());
+    queue_.insert(queue_.begin(), front.begin(), front.end());
+    restartRun_ = true;
+    restartOffsetSeconds_ = target;
+    runAgain = true;
+    return true;
 }
 
 void AudioEngine::playQueue() {
@@ -243,11 +529,11 @@ void AudioEngine::playQueue() {
         return queue_.front();
     };
 
-    auto startSlot = [this](const std::string& path) {
+    auto startSlot = [this](const std::string& path, double startSeconds = 0.0) {
         auto slot = std::make_unique<TrackSlot>(path, kTrackBufferCapacity);
         TrackSlot* rawSlot = slot.get();
 
-        rawSlot->thread = std::thread([this, rawSlot, path]() {
+        rawSlot->thread = std::thread([this, rawSlot, path, startSeconds]() {
             auto onSamples = [this, rawSlot](const float* samples, int sampleCount) {
                 const int total = sampleCount * rawSlot->info.channelCount;
                 for (int i = 0; i < total; ++i) {
@@ -259,7 +545,8 @@ void AudioEngine::playQueue() {
 
             AudioDecoder decoder;
             bool ok = decoder.decode(path, rawSlot->info, onSamples,
-                                     [this, rawSlot]() { return !stopRequested_.load() && !rawSlot->cancelled.load(); });
+                                     [this, rawSlot]() { return !stopRequested_.load() && !rawSlot->cancelled.load(); },
+                                     startSeconds);
             rawSlot->failed = !ok;
             rawSlot->finished = true;
         });
@@ -276,7 +563,12 @@ void AudioEngine::playQueue() {
         analysisOwner = sharedAnalysisCache_;
     }
     if (!analysisOwner) {
-        analysisOwner = std::make_shared<TrackAnalysisCache>();
+        // Kept for the whole start()..end-of-playback span, so a seek or skip
+        // (which restarts playQueue) doesn't re-analyse tracks it already has.
+        if (!runCache_) {
+            runCache_ = std::make_shared<TrackAnalysisCache>();
+        }
+        analysisOwner = runCache_;
     }
     TrackAnalysisCache& analysis = *analysisOwner;
     const auto shouldAbort = [this]() { return stopRequested_.load(); };
@@ -285,7 +577,11 @@ void AudioEngine::playQueue() {
     if (!firstPath) {
         return;
     }
-    std::unique_ptr<TrackSlot> current = startSlot(*firstPath);
+    const bool isRestart = restartRun_;
+    const double restartOffset = isRestart ? restartOffsetSeconds_ : 0.0;
+    restartRun_ = false;
+    restartOffsetSeconds_ = 0.0;
+    std::unique_ptr<TrackSlot> current = startSlot(*firstPath, restartOffset);
 
     // What we know about the track now playing. `timelineOffsetFrames` is how
     // far into the track playback began: 0 for a track that starts from its
@@ -297,6 +593,7 @@ void AudioEngine::playQueue() {
     std::optional<TrackAnalysis> currentAnalysis;
     double currentGain = 1.0;
     bool isFirstTrack = true;
+    bool markerAlreadyAdded = false;  // a crossfade registers the incoming track's marker itself
 
     while (!stopRequested_ && current) {
         // Wait until we know this track's format (or it fails outright).
@@ -354,7 +651,9 @@ void AudioEngine::playQueue() {
         const double sampleRate = static_cast<double>(current->info.sampleRate);
 
         // Development aid: begin the very first track part-way in.
-        if (isFirstTrack && settings.firstTrackStartOffsetSeconds > 0.0) {
+        if (isFirstTrack && isRestart) {
+            timelineOffsetFrames = std::lround(restartOffset * sampleRate);
+        } else if (isFirstTrack && settings.firstTrackStartOffsetSeconds > 0.0) {
             const long skip = std::lround(settings.firstTrackStartOffsetSeconds * sampleRate);
             std::vector<float> discard(static_cast<std::size_t>(channelCount_));
             for (long i = 0; i < skip && !stopRequested_; ++i) {
@@ -365,7 +664,14 @@ void AudioEngine::playQueue() {
             }
             timelineOffsetFrames = skip;
         }
+        const bool continuesRestartedTrack = isFirstTrack && isRestart;
         isFirstTrack = false;
+
+        if (!markerAlreadyAdded) {
+            addMarker(framesPushed_.load(), current->path, sampleRate, current->info.durationSeconds,
+                      timelineOffsetFrames, !continuesRestartedTrack);
+        }
+        markerAlreadyAdded = false;
 
         // Start analysing the next track right away so its plan is ready in time.
         if (smart) {
@@ -398,6 +704,37 @@ void AudioEngine::playQueue() {
         std::vector<float> incomingFrame(static_cast<std::size_t>(channelCount_));
         std::vector<float> blended(static_cast<std::size_t>(channelCount_));
         std::vector<float> processed(static_cast<std::size_t>(channelCount_));
+
+        bool interrupted = false;
+        bool nextMarkerAdded = false;
+
+        auto controlRequested = [&]() {
+            return skipPending_.load(std::memory_order_acquire) || seekPending_.load(std::memory_order_acquire);
+        };
+
+        // Hands one finished frame to the output. Waits for room WITHOUT
+        // pushing part of a frame (a half-pushed stereo frame would swap the
+        // channels for the rest of the run), and gives up - returning false -
+        // if a seek/skip arrives meanwhile: while paused the buffer stays full,
+        // and the request must not wait for resume.
+        const std::size_t freeNeeded = static_cast<std::size_t>(channelCount_);
+        auto pushOutput = [&](const float* frame) -> bool {
+            while (outputBuffer_.capacity() - 1 - outputBuffer_.size() < freeNeeded) {
+                if (stopRequested_.load() || controlRequested()) {
+                    return false;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            float mono = 0.0f;
+            for (int ch = 0; ch < channelCount_; ++ch) {
+                outputBuffer_.push(frame[ch]);  // room was checked above, so this cannot fail
+                mono += frame[ch];
+            }
+            const std::uint64_t index = framesPushed_.load(std::memory_order_relaxed);
+            history_[static_cast<std::size_t>(index & (kHistoryFrames - 1))] = mono / static_cast<float>(channelCount_);
+            framesPushed_.store(index + 1, std::memory_order_release);
+            return true;
+        };
 
         auto tryPlan = [&](long timelinePosition) {
             if (!currentAnalysis) {
@@ -453,6 +790,14 @@ void AudioEngine::playQueue() {
         };
 
         while (!stopRequested_) {
+            // A seek / skip / playNow request: stop producing. The request is
+            // resolved against what is AUDIBLE (not what has been mixed ahead)
+            // by applyTransportRequest(), after which playback restarts.
+            if (controlRequested()) {
+                interrupted = true;
+                break;
+            }
+
             if (!popFrame(current->buffer, outgoingFrame.data(), channelCount_)) {
                 if (current->finished) {
                     break; // genuinely out of samples - this track is done
@@ -506,6 +851,17 @@ void AudioEngine::playQueue() {
                                 " into " + *nextPath);
                         }
 
+                        // The incoming track becomes the audible one half-way through the fade.
+                        while (!stopRequested_ && next->info.sampleRate == 0 && !next->finished) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        }
+                        if (next->info.sampleRate > 0) {
+                            addMarker(framesPushed_.load() + static_cast<std::uint64_t>(fadeFrames / 2), *nextPath,
+                                      static_cast<double>(next->info.sampleRate), next->info.durationSeconds,
+                                      skipFrames + fadeFrames / 2, true);
+                            nextMarkerAdded = true;
+                        }
+
                         // Enter the incoming track on its first beat: discard its lead-in.
                         for (long i = 0; i < skipFrames && !stopRequested_; ++i) {
                             if (!popFrameOrFinished(next->buffer, incomingFrame.data(), channelCount_,
@@ -544,7 +900,9 @@ void AudioEngine::playQueue() {
                 sample = std::clamp(sample, -1.0f, 1.0f);
             }
 
-            pushFrameBlocking(outputBuffer_, processed.data(), channelCount_, stopRequested_);
+            if (!pushOutput(processed.data())) {
+                continue;  // interrupted by a skip/seek (or stop): the loop head handles it
+            }
 
             // The fade is complete: the outgoing track is no longer needed
             // even if it has audio left (a beat-aligned fade can end early).
@@ -552,6 +910,21 @@ void AudioEngine::playQueue() {
                 fadeCompleted = true;
                 break;
             }
+        }
+
+        if (interrupted) {
+            // Abandon everything in flight; applyTransportRequest() takes over.
+            current->cancelled = true;
+            if (current->thread.joinable()) {
+                current->thread.join();
+            }
+            if (next) {
+                next->cancelled = true;
+                if (next->thread.joinable()) {
+                    next->thread.join();
+                }
+            }
+            return;
         }
 
         if (fadeCompleted) {
@@ -570,6 +943,7 @@ void AudioEngine::playQueue() {
             currentAnalysis = nextAnalysis;
             currentGain = nextGain;
             analysisResolved = true;
+            markerAlreadyAdded = nextMarkerAdded;
         } else {
             auto nextPath = popNextPath();
             current = nextPath ? startSlot(*nextPath) : nullptr;

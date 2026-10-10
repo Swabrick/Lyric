@@ -11,6 +11,11 @@ void Crossfader::start(int durationSamples) {
     elapsedSamples_ = 0;
 }
 
+void Crossfader::reset() {
+    durationSamples_ = 0;
+    elapsedSamples_ = 0;
+}
+
 bool Crossfader::isActive() const {
     return durationSamples_ > 0 && elapsedSamples_ < durationSamples_;
 }

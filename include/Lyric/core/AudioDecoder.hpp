@@ -54,10 +54,17 @@ public:
     /// IMPORTANT: this call blocks until decoding finishes or is stopped.
     /// Always run it on a dedicated decode thread - never on the audio
     /// callback thread or the UI thread.
+    ///
+    /// `startSeconds` begins decoding at that position instead of the start
+    /// of the file: the demuxer seeks near it and the few samples before the
+    /// exact point are dropped, so the first sample delivered is the one at
+    /// `startSeconds` (to within a sample). If the container can't seek, the
+    /// decoder falls back to decoding from the start and discarding.
     bool decode(const std::string& path,
                 StreamInfo& outInfo,
                 const SampleCallback& onSamples,
-                const std::function<bool()>& shouldContinue = [] { return true; });
+                const std::function<bool()>& shouldContinue = [] { return true; },
+                double startSeconds = 0.0);
 
     /// Same as above, but reads the bytes from any IInputStream instead of
     /// a file path - a local file, a memory buffer, or (in future) an HLS
@@ -68,7 +75,8 @@ public:
     bool decode(IInputStream& stream,
                 StreamInfo& outInfo,
                 const SampleCallback& onSamples,
-                const std::function<bool()>& shouldContinue = [] { return true; });
+                const std::function<bool()>& shouldContinue = [] { return true; },
+                double startSeconds = 0.0);
 
 private:
     struct Impl;

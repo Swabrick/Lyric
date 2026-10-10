@@ -37,6 +37,12 @@ public:
     /// was never called, or already failed.
     void stop();
 
+    /// See IAudioSink: pause, volume and queue-flush act inside the audio
+    /// callback, so they take effect within one device buffer.
+    void setPaused(bool paused);
+    void setVolume(float linearGain);
+    void discardBuffered();
+
 private:
     AudioOutputImpl* impl_;
 };

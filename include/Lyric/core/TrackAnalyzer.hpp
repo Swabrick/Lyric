@@ -41,6 +41,13 @@ struct TrackAnalysis {
     /// the outgoing track ENDS and the incoming one BEGINS.
     std::optional<KeyEstimate> openingKey;
     std::optional<KeyEstimate> closingKey;
+
+    /// Mean onset strength of the opening ~60 s (see meanOnsetStrength()):
+    /// roughly 0.1 for a pad, 0.3 for a plain kick pattern, 0.9 for busy drums.
+    double activity = 0.0;
+    /// 0-10 "energy" for display, derived from loudness, tempo and activity
+    /// (see computeEnergy()). 0 for silent tracks.
+    double energy = 0.0;
 };
 
 /// Feeds a track through loudness, tempo and key analysis in a single

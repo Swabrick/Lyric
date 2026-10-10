@@ -10,12 +10,15 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace lyric::core {
 
@@ -35,6 +38,36 @@ enum class TransitionMode {
     /// a second or two) before playback starts, so its loudness is right
     /// from the first note.
     Smart,
+};
+
+/// A consistent picture of what the listener is hearing RIGHT NOW, for the UI.
+///
+/// The engine decodes and mixes several seconds ahead of the speakers, so
+/// "what the engine just produced" is not "what is playing". Every field
+/// here is worked out from what has actually left the output buffer, so the
+/// track title changes when the new track becomes audible and the position
+/// matches the sound (including while paused, when it stands still).
+struct TransportSnapshot {
+    enum class State {
+        Idle,      ///< not started, or stopped
+        Playing,
+        Paused,
+        Finished,  ///< the queue ran out and everything queued has been heard
+    };
+
+    State state = State::Idle;
+
+    /// Path of the audible track; empty before the first track is heard.
+    std::string trackPath;
+
+    /// Changes every time a DIFFERENT track becomes audible (never for a
+    /// seek within a track); 0 means "no track yet". Compare it with the
+    /// previous snapshot's value to detect a track change.
+    std::uint64_t trackSerial = 0;
+
+    double positionSeconds = 0.0;
+    double durationSeconds = 0.0;  ///< 0 when the container doesn't say
+    float volume = 1.0f;
 };
 
 /// Plays a queue of audio files back to back through the full Module 1
@@ -88,7 +121,10 @@ public:
     /// never called.
     void stop();
 
-    /// True while the engine thread is actively running.
+    /// True from start() until the last queued track has been HEARD to its end
+    /// (or stop()). Note this outlasts decoding: the engine works a few
+    /// seconds ahead of the speakers, and keeps servicing seek/skip/playNow
+    /// while that last stretch plays out.
     bool isRunning() const;
 
     /// How many seconds of overlap to blend between consecutive tracks.
@@ -124,6 +160,52 @@ public:
     /// skipped audio is decoded and discarded, which is very fast.
     void setFirstTrackStartOffset(double seconds);
 
+    // ---- Transport (all safe to call from any thread, e.g. the UI) ----
+
+    /// Pauses/resumes within one device buffer. Position and visualizer
+    /// data freeze while paused.
+    void pause();
+    void resume();
+    bool isPaused() const;
+
+    /// Linear gain 0..1 (clamped); applied at the sound device, so it is
+    /// instant and survives across tracks. Pick any perceptual curve in the UI.
+    void setVolume(float linearGain);
+    float volume() const;
+
+    /// Jumps within the AUDIBLE track (which, because the engine works ahead
+    /// of the speakers, may not be the one currently being decoded). Any
+    /// later tracks already mixed into the output are put back in the queue.
+    /// Asynchronous: returns true if the request was accepted (engine
+    /// running). The target is clamped to the track. Works while paused and
+    /// during a crossfade (the fade is abandoned and the track restarts at
+    /// the target).
+    bool seek(double seconds);
+
+    /// Ends the audible track now (no fade) and moves to the next one - which
+    /// may already have been mixed in ahead; it is restarted from its
+    /// beginning. If nothing is next, playback finishes. Resumes if paused.
+    /// Returns false if the engine isn't running.
+    bool skipToNext();
+
+    /// Plays `path` immediately, then carries on with the queue. If the
+    /// engine isn't running it is started. Resumes if paused. Used for
+    /// click-to-play and "previous".
+    bool playNow(const std::string& path);
+
+    /// What is audible now. Cheap enough to poll every frame (~60 Hz).
+    TransportSnapshot snapshot() const;
+
+    /// Tracks still waiting in the queue, in play order (the "Up Next" list).
+    std::vector<std::string> queuedPaths() const;
+
+    /// Copies the last `frames` frames of what is AUDIBLE (post-EQ, mono mix)
+    /// into `mono`, oldest first, zero-padded at the front if playback has
+    /// not yet produced that much. For the spectrum analyzer: it reads
+    /// from the same moment as the speakers, not seconds ahead of them.
+    /// `frames` should be at most 16384. Returns the number of real frames.
+    std::size_t copyRecentAudio(float* mono, std::size_t frames) const;
+
     // ---- DSP controls - thin pass-throughs to the internal chain ----
     void setEqBandGain(int bandIndex, double gainDb);
     void setBs2bPreset(BS2B::Preset preset);
@@ -132,7 +214,40 @@ private:
     void runEngineThread();
     void playQueue();
 
+    // Set by runEngineThread() between runs of playQueue() (engine thread only):
+    // the next run begins its first track at this offset and keeps the
+    // current track's serial instead of announcing a new track. Used when
+    // the user seeks within a track whose audio had already been fully produced.
+    bool restartRun_ = false;
+    double restartOffsetSeconds_ = 0.0;
+
     static constexpr std::size_t kOutputBufferCapacity = 480000; // ~5s stereo @ 48kHz
+
+    // Mono history of everything pushed to the output, for copyRecentAudio().
+    // Must be larger than the output buffer (in frames) plus the largest
+    // window a reader may ask for, so the window being read is never the
+    // region being overwritten.
+    static constexpr std::size_t kHistoryFrames = 1u << 19;
+    static_assert(kHistoryFrames > kOutputBufferCapacity + 16384, "history must outlast the output buffer");
+
+    /// Where a track (or a seek within it) begins in the OUTPUT stream.
+    /// position(at output frame f) = trackFrameAtStart + (f - outputFrame).
+    struct TrackMarker {
+        std::uint64_t outputFrame = 0;
+        std::uint64_t serial = 0;
+        std::string path;
+        double sampleRate = 0.0;
+        double durationSeconds = 0.0;
+        long trackFrameAtStart = 0;
+    };
+    void addMarker(std::uint64_t outputFrame, const std::string& path, double sampleRate, double durationSeconds,
+                   long trackFrameAtStart, bool newTrack);
+
+    /// Engine thread only, while nothing is being produced. If a seek, skip
+    /// or playNow is pending, resolves it against what is audible: discards
+    /// the output buffer, puts the right tracks back at the front of the
+    /// queue and sets `runAgain`. Returns true if a request was handled.
+    bool applyTransportRequest(bool& runAgain);
 
     double sampleRate_ = 48000.0;
     int channelCount_ = 2;
@@ -153,8 +268,29 @@ private:
     RingBuffer<float> outputBuffer_;
     std::unique_ptr<IAudioSink> sink_;
 
-    std::mutex queueMutex_;
+    mutable std::mutex queueMutex_;
     std::deque<std::string> queue_;
+    std::optional<std::string> playNowPath_;  // guarded by queueMutex_
+    std::shared_ptr<TrackAnalysisCache> runCache_;  // engine thread only
+
+    // Transport state.
+    std::atomic<bool> paused_{false};
+    std::atomic<float> volume_{1.0f};
+    std::atomic<bool> started_{false};
+    std::atomic<bool> seekPending_{false};
+    std::atomic<double> seekTargetSeconds_{0.0};
+    std::atomic<bool> skipPending_{false};
+
+    std::atomic<std::uint64_t> framesPushed_{0};  // frames handed to the output buffer, ever
+    std::vector<float> history_;                   // kHistoryFrames mono samples (ring)
+    mutable std::mutex markersMutex_;
+    mutable std::deque<TrackMarker> markers_;      // pruned lazily by snapshot()
+    // While the output buffer is being flushed (seek/skip) its contents briefly
+    // count as "consumed", so snapshot() would show a position leap. It shows
+    // the last good view instead. Both guarded by markersMutex_.
+    bool flushing_ = false;
+    mutable TransportSnapshot lastView_;
+    std::uint64_t serialCounter_ = 0;              // guarded by markersMutex_
 
     std::thread engineThread_;
     std::atomic<bool> running_{false};

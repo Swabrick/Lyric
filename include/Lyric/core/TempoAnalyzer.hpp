@@ -31,6 +31,12 @@ struct TempoEstimate {
 /// Returns std::nullopt if the buffer is too short or has no rhythm.
 std::optional<TempoEstimate> estimateTempo(const std::vector<float>& mono, double sampleRate);
 
+/// How busy the audio is, as the average onset strength (spectral flux) over
+/// the buffer: near 0 for sustained tones and pads, larger the more often and
+/// the harder the spectrum is hit (drums, plucked or percussive material).
+/// Feeds the "Energy" score. Returns 0 if the buffer is too short.
+double meanOnsetStrength(const std::vector<float>& mono, double sampleRate);
+
 /// Like estimateTempo(), but the beat period is already known (from an
 /// earlier analysis of another part of the track), so only the beat
 /// PHASE is searched. Used to locate beats near the END of a track, where

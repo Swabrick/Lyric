@@ -1,0 +1,1706 @@
+diff -ruN a/include/Lyric/core/AudioDecoder.hpp b/include/Lyric/core/AudioDecoder.hpp
+--- a/include/Lyric/core/AudioDecoder.hpp	2026-10-09 19:24:30.876944752 +0000
++++ b/include/Lyric/core/AudioDecoder.hpp	2026-10-09 19:24:30.889854624 +0000
+@@ -54,10 +54,17 @@
+     /// IMPORTANT: this call blocks until decoding finishes or is stopped.
+     /// Always run it on a dedicated decode thread - never on the audio
+     /// callback thread or the UI thread.
++    ///
++    /// `startSeconds` begins decoding at that position instead of the start
++    /// of the file: the demuxer seeks near it and the few samples before the
++    /// exact point are dropped, so the first sample delivered is the one at
++    /// `startSeconds` (to within a sample). If the container can't seek, the
++    /// decoder falls back to decoding from the start and discarding.
+     bool decode(const std::string& path,
+                 StreamInfo& outInfo,
+                 const SampleCallback& onSamples,
+-                const std::function<bool()>& shouldContinue = [] { return true; });
++                const std::function<bool()>& shouldContinue = [] { return true; },
++                double startSeconds = 0.0);
+ 
+     /// Same as above, but reads the bytes from any IInputStream instead of
+     /// a file path - a local file, a memory buffer, or (in future) an HLS
+@@ -68,7 +75,8 @@
+     bool decode(IInputStream& stream,
+                 StreamInfo& outInfo,
+                 const SampleCallback& onSamples,
+-                const std::function<bool()>& shouldContinue = [] { return true; });
++                const std::function<bool()>& shouldContinue = [] { return true; },
++                double startSeconds = 0.0);
+ 
+ private:
+     struct Impl;
+diff -ruN a/include/Lyric/core/AudioEngine.hpp b/include/Lyric/core/AudioEngine.hpp
+--- a/include/Lyric/core/AudioEngine.hpp	2026-10-09 19:24:30.876969150 +0000
++++ b/include/Lyric/core/AudioEngine.hpp	2026-10-09 19:25:20.289862192 +0000
+@@ -10,12 +10,15 @@
+ 
+ #include <atomic>
+ #include <cstddef>
++#include <cstdint>
+ #include <deque>
+ #include <functional>
+ #include <memory>
++#include <optional>
+ #include <mutex>
+ #include <string>
+ #include <thread>
++#include <vector>
+ 
+ namespace lyric::core {
+ 
+@@ -37,6 +40,36 @@
+     Smart,
+ };
+ 
++/// A consistent picture of what the listener is hearing RIGHT NOW, for the UI.
++///
++/// The engine decodes and mixes several seconds ahead of the speakers, so
++/// "what the engine just produced" is not "what is playing". Every field
++/// here is worked out from what has actually left the output buffer, so the
++/// track title changes when the new track becomes audible and the position
++/// matches the sound (including while paused, when it stands still).
++struct TransportSnapshot {
++    enum class State {
++        Idle,      ///< not started, or stopped
++        Playing,
++        Paused,
++        Finished,  ///< the queue ran out and everything queued has been heard
++    };
++
++    State state = State::Idle;
++
++    /// Path of the audible track; empty before the first track is heard.
++    std::string trackPath;
++
++    /// Changes every time a DIFFERENT track becomes audible (never for a
++    /// seek within a track); 0 means "no track yet". Compare it with the
++    /// previous snapshot's value to detect a track change.
++    std::uint64_t trackSerial = 0;
++
++    double positionSeconds = 0.0;
++    double durationSeconds = 0.0;  ///< 0 when the container doesn't say
++    float volume = 1.0f;
++};
++
+ /// Plays a queue of audio files back to back through the full Module 1
+ /// pipeline: FFmpeg decode -> loudness gain -> equal-power crossfade blend
+ /// -> Equalizer -> BS2B crossfeed -> output.
+@@ -88,7 +121,10 @@
+     /// never called.
+     void stop();
+ 
+-    /// True while the engine thread is actively running.
++    /// True from start() until the last queued track has been HEARD to its end
++    /// (or stop()). Note this outlasts decoding: the engine works a few
++    /// seconds ahead of the speakers, and keeps servicing seek/skip/playNow
++    /// while that last stretch plays out.
+     bool isRunning() const;
+ 
+     /// How many seconds of overlap to blend between consecutive tracks.
+@@ -124,6 +160,52 @@
+     /// skipped audio is decoded and discarded, which is very fast.
+     void setFirstTrackStartOffset(double seconds);
+ 
++    // ---- Transport (all safe to call from any thread, e.g. the UI) ----
++
++    /// Pauses/resumes within one device buffer. Position and visualizer
++    /// data freeze while paused.
++    void pause();
++    void resume();
++    bool isPaused() const;
++
++    /// Linear gain 0..1 (clamped); applied at the sound device, so it is
++    /// instant and survives across tracks. Pick any perceptual curve in the UI.
++    void setVolume(float linearGain);
++    float volume() const;
++
++    /// Jumps within the AUDIBLE track (which, because the engine works ahead
++    /// of the speakers, may not be the one currently being decoded). Any
++    /// later tracks already mixed into the output are put back in the queue.
++    /// Asynchronous: returns true if the request was accepted (engine
++    /// running). The target is clamped to the track. Works while paused and
++    /// during a crossfade (the fade is abandoned and the track restarts at
++    /// the target).
++    bool seek(double seconds);
++
++    /// Ends the audible track now (no fade) and moves to the next one - which
++    /// may already have been mixed in ahead; it is restarted from its
++    /// beginning. If nothing is next, playback finishes. Resumes if paused.
++    /// Returns false if the engine isn't running.
++    bool skipToNext();
++
++    /// Plays `path` immediately, then carries on with the queue. If the
++    /// engine isn't running it is started. Resumes if paused. Used for
++    /// click-to-play and "previous".
++    bool playNow(const std::string& path);
++
++    /// What is audible now. Cheap enough to poll every frame (~60 Hz).
++    TransportSnapshot snapshot() const;
++
++    /// Tracks still waiting in the queue, in play order (the "Up Next" list).
++    std::vector<std::string> queuedPaths() const;
++
++    /// Copies the last `frames` frames of what is AUDIBLE (post-EQ, mono mix)
++    /// into `mono`, oldest first, zero-padded at the front if playback has
++    /// not yet produced that much. For the spectrum analyzer: it reads
++    /// from the same moment as the speakers, not seconds ahead of them.
++    /// `frames` should be at most 16384. Returns the number of real frames.
++    std::size_t copyRecentAudio(float* mono, std::size_t frames) const;
++
+     // ---- DSP controls - thin pass-throughs to the internal chain ----
+     void setEqBandGain(int bandIndex, double gainDb);
+     void setBs2bPreset(BS2B::Preset preset);
+@@ -132,8 +214,41 @@
+     void runEngineThread();
+     void playQueue();
+ 
++    // Set by runEngineThread() between runs of playQueue() (engine thread only):
++    // the next run begins its first track at this offset and keeps the
++    // current track's serial instead of announcing a new track. Used when
++    // the user seeks within a track whose audio had already been fully produced.
++    bool restartRun_ = false;
++    double restartOffsetSeconds_ = 0.0;
++
+     static constexpr std::size_t kOutputBufferCapacity = 480000; // ~5s stereo @ 48kHz
+ 
++    // Mono history of everything pushed to the output, for copyRecentAudio().
++    // Must be larger than the output buffer (in frames) plus the largest
++    // window a reader may ask for, so the window being read is never the
++    // region being overwritten.
++    static constexpr std::size_t kHistoryFrames = 1u << 19;
++    static_assert(kHistoryFrames > kOutputBufferCapacity + 16384, "history must outlast the output buffer");
++
++    /// Where a track (or a seek within it) begins in the OUTPUT stream.
++    /// position(at output frame f) = trackFrameAtStart + (f - outputFrame).
++    struct TrackMarker {
++        std::uint64_t outputFrame = 0;
++        std::uint64_t serial = 0;
++        std::string path;
++        double sampleRate = 0.0;
++        double durationSeconds = 0.0;
++        long trackFrameAtStart = 0;
++    };
++    void addMarker(std::uint64_t outputFrame, const std::string& path, double sampleRate, double durationSeconds,
++                   long trackFrameAtStart, bool newTrack);
++
++    /// Engine thread only, while nothing is being produced. If a seek, skip
++    /// or playNow is pending, resolves it against what is audible: discards
++    /// the output buffer, puts the right tracks back at the front of the
++    /// queue and sets `runAgain`. Returns true if a request was handled.
++    bool applyTransportRequest(bool& runAgain);
++
+     double sampleRate_ = 48000.0;
+     int channelCount_ = 2;
+     bool prepared_ = false;
+@@ -153,8 +268,29 @@
+     RingBuffer<float> outputBuffer_;
+     std::unique_ptr<IAudioSink> sink_;
+ 
+-    std::mutex queueMutex_;
++    mutable std::mutex queueMutex_;
+     std::deque<std::string> queue_;
++    std::optional<std::string> playNowPath_;  // guarded by queueMutex_
++    std::shared_ptr<TrackAnalysisCache> runCache_;  // engine thread only
++
++    // Transport state.
++    std::atomic<bool> paused_{false};
++    std::atomic<float> volume_{1.0f};
++    std::atomic<bool> started_{false};
++    std::atomic<bool> seekPending_{false};
++    std::atomic<double> seekTargetSeconds_{0.0};
++    std::atomic<bool> skipPending_{false};
++
++    std::atomic<std::uint64_t> framesPushed_{0};  // frames handed to the output buffer, ever
++    std::vector<float> history_;                   // kHistoryFrames mono samples (ring)
++    mutable std::mutex markersMutex_;
++    mutable std::deque<TrackMarker> markers_;      // pruned lazily by snapshot()
++    // While the output buffer is being flushed (seek/skip) its contents briefly
++    // count as "consumed", so snapshot() would show a position leap. It shows
++    // the last good view instead. Both guarded by markersMutex_.
++    bool flushing_ = false;
++    mutable TransportSnapshot lastView_;
++    std::uint64_t serialCounter_ = 0;              // guarded by markersMutex_
+ 
+     std::thread engineThread_;
+     std::atomic<bool> running_{false};
+diff -ruN a/include/Lyric/core/AudioOutput.hpp b/include/Lyric/core/AudioOutput.hpp
+--- a/include/Lyric/core/AudioOutput.hpp	2026-10-09 19:24:30.876998761 +0000
++++ b/include/Lyric/core/AudioOutput.hpp	2026-10-09 19:24:30.893135771 +0000
+@@ -37,6 +37,12 @@
+     /// was never called, or already failed.
+     void stop();
+ 
++    /// See IAudioSink: pause, volume and queue-flush act inside the audio
++    /// callback, so they take effect within one device buffer.
++    void setPaused(bool paused);
++    void setVolume(float linearGain);
++    void discardBuffered();
++
+ private:
+     AudioOutputImpl* impl_;
+ };
+diff -ruN a/include/Lyric/core/Crossfader.hpp b/include/Lyric/core/Crossfader.hpp
+--- a/include/Lyric/core/Crossfader.hpp	2026-10-09 19:24:30.877031737 +0000
++++ b/include/Lyric/core/Crossfader.hpp	2026-10-09 19:24:30.894811220 +0000
+@@ -20,6 +20,9 @@
+     /// True once start() has been called and the fade hasn't finished yet.
+     bool isActive() const;
+ 
++    /// Abandons a fade in progress (used when the user skips mid-fade).
++    void reset();
++
+     /// How many frames (not interleaved floats) remain in the fade.
+     int remainingSamples() const;
+ 
+diff -ruN a/include/Lyric/core/IAudioSink.hpp b/include/Lyric/core/IAudioSink.hpp
+--- a/include/Lyric/core/IAudioSink.hpp	2026-10-09 19:24:30.877084381 +0000
++++ b/include/Lyric/core/IAudioSink.hpp	2026-10-09 19:24:30.896460674 +0000
+@@ -18,6 +18,26 @@
+ 
+     /// Stops consuming. Safe to call even if start() was never called.
+     virtual void stop() = 0;
++
++    // ---- Transport hooks (optional; the defaults do nothing) ----
++    //
++    // The engine keeps several seconds of audio queued in the ring buffer,
++    // so these MUST act on the consuming side to feel instant: muting or
++    // pausing at the engine would only be heard seconds later.
++
++    /// While paused the sink outputs silence and does NOT consume samples,
++    /// so playback resumes exactly where it stopped.
++    virtual void setPaused(bool /*paused*/) {}
++
++    /// Linear output gain, 0.0 (silent) to 1.0 (unchanged). Should ramp
++    /// smoothly rather than jump, to avoid audible clicks.
++    virtual void setVolume(float /*linearGain*/) {}
++
++    /// Drops every sample currently queued in the source ring buffer, and
++    /// returns only once that is done. The engine calls it from its own
++    /// (producer) thread while it is NOT pushing, so the consumer can simply
++    /// pop until empty. Works while paused. Used by seeking and track skips.
++    virtual void discardBuffered() {}
+ };
+ 
+ } // namespace lyric::core
+diff -ruN a/src/core/AudioDecoder.cpp b/src/core/AudioDecoder.cpp
+--- a/src/core/AudioDecoder.cpp	2026-10-09 19:24:30.878302396 +0000
++++ b/src/core/AudioDecoder.cpp	2026-10-09 19:24:30.898160844 +0000
+@@ -8,6 +8,8 @@
+ #include <libswresample/swresample.h>
+ }
+ 
++#include <algorithm>
++#include <cmath>
+ #include <cstdint>
+ #include <iostream>
+ #include <vector>
+@@ -80,19 +82,21 @@
+ bool AudioDecoder::decode(const std::string& path,
+                            StreamInfo& outInfo,
+                            const SampleCallback& onSamples,
+-                           const std::function<bool()>& shouldContinue) {
++                           const std::function<bool()>& shouldContinue,
++                           double startSeconds) {
+     auto stream = FileInputStream::open(path);
+     if (!stream) {
+         std::cerr << "AudioDecoder: could not open '" << path << "'\n";
+         return false;
+     }
+-    return decode(*stream, outInfo, onSamples, shouldContinue);
++    return decode(*stream, outInfo, onSamples, shouldContinue, startSeconds);
+ }
+ 
+ bool AudioDecoder::decode(IInputStream& input,
+                            StreamInfo& outInfo,
+                            const SampleCallback& onSamples,
+-                           const std::function<bool()>& shouldContinue) {
++                           const std::function<bool()>& shouldContinue,
++                           double startSeconds) {
+     Impl& impl = *impl_;
+     impl.cleanup();  // safe if this decoder object is reused
+     const std::string path = input.name();  // only used in log messages below
+@@ -185,6 +189,25 @@
+                ? impl.formatCtx->duration / static_cast<double>(AV_TIME_BASE)
+                : 0.0);
+ 
++    // --- Optional start position -------------------------------------
++    // `nextPositionSeconds` is where the NEXT decoded sample sits in the
++    // track. After a successful seek the first frame's timestamp tells us
++    // where the demuxer really landed (it lands on or before the target);
++    // everything before `seekTarget` is then dropped.
++    const double seekTarget = std::max(0.0, startSeconds);
++    double nextPositionSeconds = 0.0;
++    bool awaitingFirstFrameAfterSeek = false;
++    if (seekTarget > 0.0) {
++        const std::int64_t ts = static_cast<std::int64_t>(seekTarget * AV_TIME_BASE);
++        if (av_seek_frame(impl.formatCtx, -1, ts, AVSEEK_FLAG_BACKWARD) >= 0) {
++            avcodec_flush_buffers(impl.codecCtx);
++            awaitingFirstFrameAfterSeek = true;
++        }
++        // If the seek failed we simply decode from the start and discard.
++    }
++    const double streamStartSeconds =
++        (stream->start_time != AV_NOPTS_VALUE) ? stream->start_time * av_q2d(stream->time_base) : 0.0;
++
+     AVPacket* packet = av_packet_alloc();
+     AVFrame* frame = av_frame_alloc();
+     std::vector<float> outputBuffer;
+@@ -201,8 +224,24 @@
+                         impl.swrCtx, &outPtr, maxOutSamples,
+                         const_cast<const uint8_t**>(frame->data), frame->nb_samples);
+ 
+-                    if (convertedSamples > 0 && onSamples) {
+-                        onSamples(outputBuffer.data(), convertedSamples);
++                    if (awaitingFirstFrameAfterSeek) {
++                        awaitingFirstFrameAfterSeek = false;
++                        nextPositionSeconds = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
++                            ? frame->best_effort_timestamp * av_q2d(stream->time_base) - streamStartSeconds
++                            : seekTarget;
++                    }
++
++                    // Drop the samples that lie before the requested start.
++                    int skip = 0;
++                    if (nextPositionSeconds < seekTarget) {
++                        skip = static_cast<int>(std::lround((seekTarget - nextPositionSeconds) * outInfo.sampleRate));
++                        skip = std::min(skip, std::max(convertedSamples, 0));
++                    }
++                    nextPositionSeconds += static_cast<double>(frame->nb_samples) / outInfo.sampleRate;
++
++                    if (convertedSamples > skip && onSamples) {
++                        onSamples(outputBuffer.data() + static_cast<std::size_t>(skip) * outInfo.channelCount,
++                                  convertedSamples - skip);
+                     }
+                 }
+             }
+diff -ruN a/src/core/AudioEngine.cpp b/src/core/AudioEngine.cpp
+--- a/src/core/AudioEngine.cpp	2026-10-09 19:24:30.878332731 +0000
++++ b/src/core/AudioEngine.cpp	2026-10-09 19:24:30.899757033 +0000
+@@ -27,6 +27,9 @@
+         return output_.start(source, sampleRate, channelCount);
+     }
+     void stop() override { output_.stop(); }
++    void setPaused(bool paused) override { output_.setPaused(paused); }
++    void setVolume(float linearGain) override { output_.setVolume(linearGain); }
++    void discardBuffered() override { output_.discardBuffered(); }
+ 
+ private:
+     AudioOutput output_;
+@@ -81,15 +84,6 @@
+     return true;
+ }
+ 
+-void pushFrameBlocking(RingBuffer<float>& buffer, const float* frame, int channelCount,
+-                       const std::atomic<bool>& stopRequested) {
+-    for (int ch = 0; ch < channelCount; ++ch) {
+-        while (!buffer.push(frame[ch]) && !stopRequested) {
+-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+-        }
+-    }
+-}
+-
+ std::string describeSeconds(double seconds) {
+     std::ostringstream text;
+     text.setf(std::ios::fixed);
+@@ -100,10 +94,11 @@
+ 
+ } // namespace
+ 
+-AudioEngine::AudioEngine() : outputBuffer_(kOutputBufferCapacity), sink_(std::make_unique<DeviceSink>()) {}
++AudioEngine::AudioEngine()
++    : outputBuffer_(kOutputBufferCapacity), sink_(std::make_unique<DeviceSink>()), history_(kHistoryFrames, 0.0f) {}
+ 
+ AudioEngine::AudioEngine(std::unique_ptr<IAudioSink> sink)
+-    : outputBuffer_(kOutputBufferCapacity), sink_(std::move(sink)) {}
++    : outputBuffer_(kOutputBufferCapacity), sink_(std::move(sink)), history_(kHistoryFrames, 0.0f) {}
+ 
+ AudioEngine::~AudioEngine() {
+     stop();
+@@ -141,11 +136,27 @@
+         return false;
+     }
+ 
++    // A previous run may have left unplayed audio behind (stop() doesn't wait
++    // for the buffer to drain). The sink is stopped, so we are the only
++    // thread touching the buffer: drop it so it doesn't play before the new track.
++    for (float discarded = 0.0f; outputBuffer_.pop(discarded);) {
++    }
++    {
++        std::lock_guard<std::mutex> lock(markersMutex_);
++        markers_.clear();
++    }
++    seekPending_ = false;
++    skipPending_ = false;
++
+     if (!sink_->start(outputBuffer_, static_cast<int>(sampleRate_), channelCount_)) {
+         return false;
+     }
++    paused_ = false;
++    sink_->setPaused(false);
++    sink_->setVolume(volume_.load());
+ 
+     stopRequested_ = false;
++    started_ = true;
+     running_ = true;
+     engineThread_ = std::thread(&AudioEngine::runEngineThread, this);
+     return true;
+@@ -158,12 +169,164 @@
+     }
+     sink_->stop();
+     running_ = false;
++    started_ = false;
+ }
+ 
+ bool AudioEngine::isRunning() const {
+     return running_;
+ }
+ 
++void AudioEngine::pause() {
++    paused_ = true;
++    sink_->setPaused(true);
++}
++
++void AudioEngine::resume() {
++    paused_ = false;
++    sink_->setPaused(false);
++}
++
++bool AudioEngine::isPaused() const {
++    return paused_;
++}
++
++void AudioEngine::setVolume(float linearGain) {
++    const float clamped = std::clamp(linearGain, 0.0f, 1.0f);
++    volume_ = clamped;
++    sink_->setVolume(clamped);
++}
++
++float AudioEngine::volume() const {
++    return volume_;
++}
++
++bool AudioEngine::seek(double seconds) {
++    if (!running_) {
++        return false;
++    }
++    seekTargetSeconds_ = std::max(0.0, seconds);
++    seekPending_ = true;
++    return true;
++}
++
++bool AudioEngine::skipToNext() {
++    if (!running_) {
++        return false;
++    }
++    resume();  // "next" while paused starts the next track playing
++    skipPending_ = true;
++    return true;
++}
++
++bool AudioEngine::playNow(const std::string& path) {
++    resume();
++    if (running_) {
++        {
++            std::lock_guard<std::mutex> lock(queueMutex_);
++            playNowPath_ = path;
++        }
++        skipPending_ = true;
++        return true;
++    }
++    stop();  // joins a finished engine thread and closes the device
++    {
++        std::lock_guard<std::mutex> lock(queueMutex_);
++        queue_.push_front(path);
++    }
++    return start();
++}
++
++std::vector<std::string> AudioEngine::queuedPaths() const {
++    std::lock_guard<std::mutex> lock(queueMutex_);
++    return {queue_.begin(), queue_.end()};
++}
++
++void AudioEngine::addMarker(std::uint64_t outputFrame, const std::string& path, double sampleRate,
++                            double durationSeconds, long trackFrameAtStart, bool newTrack) {
++    std::lock_guard<std::mutex> lock(markersMutex_);
++    TrackMarker marker;
++    marker.outputFrame = outputFrame;
++    marker.path = path;
++    marker.sampleRate = sampleRate;
++    marker.durationSeconds = durationSeconds;
++    marker.trackFrameAtStart = trackFrameAtStart;
++    if (newTrack || markers_.empty()) {
++        marker.serial = ++serialCounter_;
++    } else {
++        marker.serial = markers_.back().serial;  // a seek: same track, new position
++    }
++    markers_.push_back(std::move(marker));
++}
++
++TransportSnapshot AudioEngine::snapshot() const {
++    TransportSnapshot snap;
++    snap.volume = volume_;
++
++    const std::uint64_t bufferedNow = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
++
++    {
++        std::lock_guard<std::mutex> lock(markersMutex_);
++        if (flushing_) {
++            snap.trackPath = lastView_.trackPath;
++            snap.trackSerial = lastView_.trackSerial;
++            snap.durationSeconds = lastView_.durationSeconds;
++            snap.positionSeconds = lastView_.positionSeconds;
++        } else {
++            const std::uint64_t pushed = framesPushed_.load(std::memory_order_acquire);
++            const std::uint64_t buffered = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
++            const std::uint64_t consumed = pushed > buffered ? pushed - buffered : 0;
++
++            // The audible marker is the last one that has started; anything
++            // before it is history and can go.
++            while (markers_.size() >= 2 && markers_[1].outputFrame <= consumed) {
++                markers_.pop_front();
++            }
++            if (!markers_.empty() && markers_.front().outputFrame <= consumed) {
++                const TrackMarker& m = markers_.front();
++                snap.trackPath = m.path;
++                snap.trackSerial = m.serial;
++                snap.durationSeconds = m.durationSeconds;
++                const double frames =
++                    static_cast<double>(m.trackFrameAtStart) + static_cast<double>(consumed - m.outputFrame);
++                snap.positionSeconds = m.sampleRate > 0.0 ? frames / m.sampleRate : 0.0;
++                if (snap.durationSeconds > 0.0) {
++                    snap.positionSeconds = std::min(snap.positionSeconds, snap.durationSeconds);
++                }
++            }
++            lastView_.trackPath = snap.trackPath;
++            lastView_.trackSerial = snap.trackSerial;
++            lastView_.durationSeconds = snap.durationSeconds;
++            lastView_.positionSeconds = snap.positionSeconds;
++        }
++    }
++
++    if (!started_) {
++        snap.state = TransportSnapshot::State::Idle;
++    } else if (paused_) {
++        snap.state = TransportSnapshot::State::Paused;
++    } else if (!running_ && bufferedNow == 0) {
++        snap.state = TransportSnapshot::State::Finished;
++    } else {
++        snap.state = TransportSnapshot::State::Playing;
++    }
++    return snap;
++}
++
++std::size_t AudioEngine::copyRecentAudio(float* mono, std::size_t frames) const {
++    const std::uint64_t pushed = framesPushed_.load(std::memory_order_acquire);
++    const std::uint64_t bufferedFrames = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
++    const std::uint64_t consumed = pushed > bufferedFrames ? pushed - bufferedFrames : 0;
++
++    const std::size_t real = static_cast<std::size_t>(std::min<std::uint64_t>(frames, consumed));
++    const std::size_t padding = frames - real;
++    std::fill(mono, mono + padding, 0.0f);
++    const std::uint64_t first = consumed - real;
++    for (std::size_t i = 0; i < real; ++i) {
++        mono[padding + i] = history_[static_cast<std::size_t>((first + i) & (kHistoryFrames - 1))];
++    }
++    return real;
++}
++
+ void AudioEngine::setCrossfadeDuration(double seconds) {
+     std::lock_guard<std::mutex> lock(settingsMutex_);
+     crossfadeDurationSeconds_ = seconds;
+@@ -203,10 +366,133 @@
+ }
+ 
+ void AudioEngine::runEngineThread() {
+-    playQueue();  // everything it owns (decode threads, analysis cache) is gone when this returns
++    for (;;) {
++        playQueue();  // returns when the queue is exhausted, on stop, or when a transport request interrupts it
++
++        // Either a request interrupted playQueue(), or the last track has been
++        // fully DECODED while up to several seconds of it are still queued for
++        // the speakers. In the second case stay alive until they have been
++        // heard, so seek / skip / playNow keep working through the final
++        // stretch (otherwise dragging the seek bar near the end of the last
++        // song would silently do nothing).
++        bool runAgain = false;
++        while (!stopRequested_) {
++            if (applyTransportRequest(runAgain)) {
++                break;
++            }
++            if (outputBuffer_.empty()) {
++                break;  // everything has been heard
++            }
++            std::this_thread::sleep_for(std::chrono::milliseconds(2));
++        }
++        if (!runAgain || stopRequested_) {
++            break;
++        }
++    }
++    runCache_.reset();
+     running_ = false;
+ }
+ 
++bool AudioEngine::applyTransportRequest(bool& runAgain) {
++    const bool skip = skipPending_.exchange(false);
++    const bool seek = seekPending_.exchange(false) && !skip;  // a skip overrides a seek
++    if (!skip && !seek) {
++        return false;
++    }
++
++    // What is audible, and which tracks have ALREADY been mixed into the
++    // output buffer ahead of it. Those must not be lost: they go back in the
++    // queue, because the buffer is about to be thrown away.
++    const std::uint64_t pushed = framesPushed_.load(std::memory_order_acquire);
++    const std::uint64_t bufferedFrames = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
++    const std::uint64_t consumed = pushed > bufferedFrames ? pushed - bufferedFrames : 0;
++
++    std::optional<TrackMarker> audible;
++    std::vector<std::string> alreadyMixed;
++    {
++        std::lock_guard<std::mutex> lock(markersMutex_);
++        std::size_t audibleIndex = markers_.size();
++        for (std::size_t i = 0; i < markers_.size(); ++i) {
++            if (markers_[i].outputFrame <= consumed) {
++                audibleIndex = i;
++            }
++        }
++        if (audibleIndex < markers_.size()) {
++            audible = markers_[audibleIndex];
++        }
++        const std::size_t firstFuture = audibleIndex < markers_.size() ? audibleIndex + 1 : 0;
++        for (std::size_t i = firstFuture; i < markers_.size(); ++i) {
++            if (markers_[i].serial != (audible ? audible->serial : 0)) {
++                alreadyMixed.push_back(markers_[i].path);
++            }
++        }
++        markers_.erase(markers_.begin() + static_cast<std::ptrdiff_t>(firstFuture), markers_.end());
++        if (audible) {
++            serialCounter_ = audible->serial;  // keep serials dense: discarded future tracks never became audible
++        }
++    }
++
++    if (seek && !audible) {
++        return false;  // nothing is audible yet, so there is nothing to seek in
++    }
++
++    double seekTarget = 0.0;
++    if (seek) {
++        seekTarget = std::max(0.0, seekTargetSeconds_.load());
++        if (audible->durationSeconds > 0.0) {
++            seekTarget = std::min(seekTarget, std::max(0.0, audible->durationSeconds - 0.05));
++        }
++    }
++
++    // The flush makes everything queued count as "consumed", which would make
++    // the audible track's position leap forward until the restarted playback
++    // registers its own marker. So: snapshots hold their last view while the
++    // flush runs, then the audible marker is re-anchored at the flush point -
++    // a skip holds the old position, a seek shows its target.
++    {
++        std::lock_guard<std::mutex> lock(markersMutex_);
++        if (seek && audible) {
++            lastView_.positionSeconds = seekTarget;
++        }
++        flushing_ = true;
++    }
++    sink_->discardBuffered();
++    {
++        std::lock_guard<std::mutex> lock(markersMutex_);
++        if (audible && !markers_.empty()) {
++            const long positionFrames =
++                seek ? std::lround(seekTarget * audible->sampleRate)
++                     : audible->trackFrameAtStart + static_cast<long>(consumed - audible->outputFrame);
++            markers_.back().outputFrame = pushed;
++            markers_.back().trackFrameAtStart = positionFrames;
++        }
++        flushing_ = false;
++    }
++
++    std::lock_guard<std::mutex> lock(queueMutex_);
++    if (skip) {
++        // [playNow track], then what was already mixed in, then the rest of the queue.
++        std::vector<std::string> front;
++        if (playNowPath_) {
++            front.push_back(*playNowPath_);
++            playNowPath_.reset();
++        }
++        front.insert(front.end(), alreadyMixed.begin(), alreadyMixed.end());
++        queue_.insert(queue_.begin(), front.begin(), front.end());
++        runAgain = !queue_.empty();
++        return true;
++    }
++
++    const double target = seekTarget;
++    std::vector<std::string> front{audible->path};
++    front.insert(front.end(), alreadyMixed.begin(), alreadyMixed.end());
++    queue_.insert(queue_.begin(), front.begin(), front.end());
++    restartRun_ = true;
++    restartOffsetSeconds_ = target;
++    runAgain = true;
++    return true;
++}
++
+ void AudioEngine::playQueue() {
+     // A consistent copy of the settings, taken at the start of each track so
+     // that a change made from another thread applies cleanly to the NEXT
+@@ -243,11 +529,11 @@
+         return queue_.front();
+     };
+ 
+-    auto startSlot = [this](const std::string& path) {
++    auto startSlot = [this](const std::string& path, double startSeconds = 0.0) {
+         auto slot = std::make_unique<TrackSlot>(path, kTrackBufferCapacity);
+         TrackSlot* rawSlot = slot.get();
+ 
+-        rawSlot->thread = std::thread([this, rawSlot, path]() {
++        rawSlot->thread = std::thread([this, rawSlot, path, startSeconds]() {
+             auto onSamples = [this, rawSlot](const float* samples, int sampleCount) {
+                 const int total = sampleCount * rawSlot->info.channelCount;
+                 for (int i = 0; i < total; ++i) {
+@@ -259,7 +545,8 @@
+ 
+             AudioDecoder decoder;
+             bool ok = decoder.decode(path, rawSlot->info, onSamples,
+-                                     [this, rawSlot]() { return !stopRequested_.load() && !rawSlot->cancelled.load(); });
++                                     [this, rawSlot]() { return !stopRequested_.load() && !rawSlot->cancelled.load(); },
++                                     startSeconds);
+             rawSlot->failed = !ok;
+             rawSlot->finished = true;
+         });
+@@ -276,7 +563,12 @@
+         analysisOwner = sharedAnalysisCache_;
+     }
+     if (!analysisOwner) {
+-        analysisOwner = std::make_shared<TrackAnalysisCache>();
++        // Kept for the whole start()..end-of-playback span, so a seek or skip
++        // (which restarts playQueue) doesn't re-analyse tracks it already has.
++        if (!runCache_) {
++            runCache_ = std::make_shared<TrackAnalysisCache>();
++        }
++        analysisOwner = runCache_;
+     }
+     TrackAnalysisCache& analysis = *analysisOwner;
+     const auto shouldAbort = [this]() { return stopRequested_.load(); };
+@@ -285,7 +577,11 @@
+     if (!firstPath) {
+         return;
+     }
+-    std::unique_ptr<TrackSlot> current = startSlot(*firstPath);
++    const bool isRestart = restartRun_;
++    const double restartOffset = isRestart ? restartOffsetSeconds_ : 0.0;
++    restartRun_ = false;
++    restartOffsetSeconds_ = 0.0;
++    std::unique_ptr<TrackSlot> current = startSlot(*firstPath, restartOffset);
+ 
+     // What we know about the track now playing. `timelineOffsetFrames` is how
+     // far into the track playback began: 0 for a track that starts from its
+@@ -297,6 +593,7 @@
+     std::optional<TrackAnalysis> currentAnalysis;
+     double currentGain = 1.0;
+     bool isFirstTrack = true;
++    bool markerAlreadyAdded = false;  // a crossfade registers the incoming track's marker itself
+ 
+     while (!stopRequested_ && current) {
+         // Wait until we know this track's format (or it fails outright).
+@@ -354,7 +651,9 @@
+         const double sampleRate = static_cast<double>(current->info.sampleRate);
+ 
+         // Development aid: begin the very first track part-way in.
+-        if (isFirstTrack && settings.firstTrackStartOffsetSeconds > 0.0) {
++        if (isFirstTrack && isRestart) {
++            timelineOffsetFrames = std::lround(restartOffset * sampleRate);
++        } else if (isFirstTrack && settings.firstTrackStartOffsetSeconds > 0.0) {
+             const long skip = std::lround(settings.firstTrackStartOffsetSeconds * sampleRate);
+             std::vector<float> discard(static_cast<std::size_t>(channelCount_));
+             for (long i = 0; i < skip && !stopRequested_; ++i) {
+@@ -365,8 +664,15 @@
+             }
+             timelineOffsetFrames = skip;
+         }
++        const bool continuesRestartedTrack = isFirstTrack && isRestart;
+         isFirstTrack = false;
+ 
++        if (!markerAlreadyAdded) {
++            addMarker(framesPushed_.load(), current->path, sampleRate, current->info.durationSeconds,
++                      timelineOffsetFrames, !continuesRestartedTrack);
++        }
++        markerAlreadyAdded = false;
++
+         // Start analysing the next track right away so its plan is ready in time.
+         if (smart) {
+             if (const auto upcoming = peekNextPath()) {
+@@ -399,6 +705,37 @@
+         std::vector<float> blended(static_cast<std::size_t>(channelCount_));
+         std::vector<float> processed(static_cast<std::size_t>(channelCount_));
+ 
++        bool interrupted = false;
++        bool nextMarkerAdded = false;
++
++        auto controlRequested = [&]() {
++            return skipPending_.load(std::memory_order_acquire) || seekPending_.load(std::memory_order_acquire);
++        };
++
++        // Hands one finished frame to the output. Waits for room WITHOUT
++        // pushing part of a frame (a half-pushed stereo frame would swap the
++        // channels for the rest of the run), and gives up - returning false -
++        // if a seek/skip arrives meanwhile: while paused the buffer stays full,
++        // and the request must not wait for resume.
++        const std::size_t freeNeeded = static_cast<std::size_t>(channelCount_);
++        auto pushOutput = [&](const float* frame) -> bool {
++            while (outputBuffer_.capacity() - 1 - outputBuffer_.size() < freeNeeded) {
++                if (stopRequested_.load() || controlRequested()) {
++                    return false;
++                }
++                std::this_thread::sleep_for(std::chrono::milliseconds(1));
++            }
++            float mono = 0.0f;
++            for (int ch = 0; ch < channelCount_; ++ch) {
++                outputBuffer_.push(frame[ch]);  // room was checked above, so this cannot fail
++                mono += frame[ch];
++            }
++            const std::uint64_t index = framesPushed_.load(std::memory_order_relaxed);
++            history_[static_cast<std::size_t>(index & (kHistoryFrames - 1))] = mono / static_cast<float>(channelCount_);
++            framesPushed_.store(index + 1, std::memory_order_release);
++            return true;
++        };
++
+         auto tryPlan = [&](long timelinePosition) {
+             if (!currentAnalysis) {
+                 planGivenUp = true;
+@@ -453,6 +790,14 @@
+         };
+ 
+         while (!stopRequested_) {
++            // A seek / skip / playNow request: stop producing. The request is
++            // resolved against what is AUDIBLE (not what has been mixed ahead)
++            // by applyTransportRequest(), after which playback restarts.
++            if (controlRequested()) {
++                interrupted = true;
++                break;
++            }
++
+             if (!popFrame(current->buffer, outgoingFrame.data(), channelCount_)) {
+                 if (current->finished) {
+                     break; // genuinely out of samples - this track is done
+@@ -506,6 +851,17 @@
+                                 " into " + *nextPath);
+                         }
+ 
++                        // The incoming track becomes the audible one half-way through the fade.
++                        while (!stopRequested_ && next->info.sampleRate == 0 && !next->finished) {
++                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
++                        }
++                        if (next->info.sampleRate > 0) {
++                            addMarker(framesPushed_.load() + static_cast<std::uint64_t>(fadeFrames / 2), *nextPath,
++                                      static_cast<double>(next->info.sampleRate), next->info.durationSeconds,
++                                      skipFrames + fadeFrames / 2, true);
++                            nextMarkerAdded = true;
++                        }
++
+                         // Enter the incoming track on its first beat: discard its lead-in.
+                         for (long i = 0; i < skipFrames && !stopRequested_; ++i) {
+                             if (!popFrameOrFinished(next->buffer, incomingFrame.data(), channelCount_,
+@@ -544,7 +900,9 @@
+                 sample = std::clamp(sample, -1.0f, 1.0f);
+             }
+ 
+-            pushFrameBlocking(outputBuffer_, processed.data(), channelCount_, stopRequested_);
++            if (!pushOutput(processed.data())) {
++                continue;  // interrupted by a skip/seek (or stop): the loop head handles it
++            }
+ 
+             // The fade is complete: the outgoing track is no longer needed
+             // even if it has audio left (a beat-aligned fade can end early).
+@@ -554,6 +912,21 @@
+             }
+         }
+ 
++        if (interrupted) {
++            // Abandon everything in flight; applyTransportRequest() takes over.
++            current->cancelled = true;
++            if (current->thread.joinable()) {
++                current->thread.join();
++            }
++            if (next) {
++                next->cancelled = true;
++                if (next->thread.joinable()) {
++                    next->thread.join();
++                }
++            }
++            return;
++        }
++
+         if (fadeCompleted) {
+             current->cancelled = true;  // stop decoding the rest of the outgoing track
+         }
+@@ -570,6 +943,7 @@
+             currentAnalysis = nextAnalysis;
+             currentGain = nextGain;
+             analysisResolved = true;
++            markerAlreadyAdded = nextMarkerAdded;
+         } else {
+             auto nextPath = popNextPath();
+             current = nextPath ? startSlot(*nextPath) : nullptr;
+diff -ruN a/src/core/AudioOutput.cpp b/src/core/AudioOutput.cpp
+--- a/src/core/AudioOutput.cpp	2026-10-09 19:24:30.878388563 +0000
++++ b/src/core/AudioOutput.cpp	2026-10-09 19:24:30.901450934 +0000
+@@ -2,7 +2,12 @@
+ 
+ #include "miniaudio.h"
+ 
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cstdint>
+ #include <iostream>
++#include <thread>
+ 
+ namespace lyric::core {
+ 
+@@ -12,6 +17,15 @@
+     ma_device device{};
+     bool deviceInitialized = false;
+     RingBuffer<float>* source = nullptr;
++
++    // Written by other threads, read by the audio callback.
++    std::atomic<bool> paused{false};
++    std::atomic<float> targetVolume{1.0f};
++    std::atomic<std::uint32_t> flushRequested{0};
++    std::atomic<std::uint32_t> flushDone{0};
++
++    // Touched only by the audio callback.
++    float appliedVolume = 1.0f;
+ };
+ 
+ namespace {
+@@ -28,6 +42,24 @@
+     const ma_uint32 channelCount = device->playback.channels;
+     const ma_uint32 totalSamples = frameCount * channelCount;
+ 
++    // A flush request wins over everything, even pause: throw away what is
++    // queued (the producer is guaranteed not to be pushing right now) and
++    // output silence for this buffer.
++    const std::uint32_t requested = impl->flushRequested.load(std::memory_order_acquire);
++    if (requested != impl->flushDone.load(std::memory_order_relaxed)) {
++        float discarded = 0.0f;
++        while (impl->source->pop(discarded)) {
++        }
++        impl->flushDone.store(requested, std::memory_order_release);
++        std::fill(out, out + totalSamples, 0.0f);
++        return;
++    }
++
++    if (impl->paused.load(std::memory_order_relaxed)) {
++        std::fill(out, out + totalSamples, 0.0f);  // keep the queued audio for resume
++        return;
++    }
++
+     ma_uint32 written = 0;
+     for (; written < totalSamples; ++written) {
+         if (!impl->source->pop(out[written])) {
+@@ -37,6 +69,19 @@
+     for (; written < totalSamples; ++written) {
+         out[written] = 0.0f;
+     }
++
++    // Volume, ramped linearly across this buffer so a change never clicks.
++    const float target = impl->targetVolume.load(std::memory_order_relaxed);
++    const float from = impl->appliedVolume;
++    if (from != 1.0f || target != 1.0f) {
++        for (ma_uint32 frame = 0; frame < frameCount; ++frame) {
++            const float gain = from + (target - from) * static_cast<float>(frame + 1) / static_cast<float>(frameCount);
++            for (ma_uint32 ch = 0; ch < channelCount; ++ch) {
++                out[frame * channelCount + ch] *= gain;
++            }
++        }
++    }
++    impl->appliedVolume = target;
+ }
+ 
+ } // namespace
+@@ -80,4 +125,26 @@
+     }
+ }
+ 
++void AudioOutput::setPaused(bool paused) {
++    impl_->paused.store(paused, std::memory_order_relaxed);
++}
++
++void AudioOutput::setVolume(float linearGain) {
++    impl_->targetVolume.store(std::clamp(linearGain, 0.0f, 1.0f), std::memory_order_relaxed);
++}
++
++void AudioOutput::discardBuffered() {
++    if (!impl_->deviceInitialized) {
++        return;
++    }
++    const std::uint32_t request = impl_->flushRequested.fetch_add(1, std::memory_order_acq_rel) + 1;
++    // The callback services the request within one device buffer (~10 ms).
++    // The timeout only matters if the device stalls; we must not hang the engine.
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
++    while (impl_->flushDone.load(std::memory_order_acquire) != request &&
++           std::chrono::steady_clock::now() < deadline) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(1));
++    }
++}
++
+ } // namespace lyric::core
+diff -ruN a/src/core/Crossfader.cpp b/src/core/Crossfader.cpp
+--- a/src/core/Crossfader.cpp	2026-10-09 19:24:30.878449126 +0000
++++ b/src/core/Crossfader.cpp	2026-10-09 19:24:30.902978923 +0000
+@@ -11,6 +11,11 @@
+     elapsedSamples_ = 0;
+ }
+ 
++void Crossfader::reset() {
++    durationSamples_ = 0;
++    elapsedSamples_ = 0;
++}
++
+ bool Crossfader::isActive() const {
+     return durationSamples_ > 0 && elapsedSamples_ < durationSamples_;
+ }
+diff -ruN a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+--- a/tests/CMakeLists.txt	2026-10-09 19:24:30.879246317 +0000
++++ b/tests/CMakeLists.txt	2026-10-09 19:24:30.904550191 +0000
+@@ -15,6 +15,8 @@
+     core/TransitionPlannerTest.cpp
+     core/TrackAnalysisCacheTest.cpp
+     core/AudioEngineTest.cpp
++    core/AudioEngineTransportTest.cpp
++    core/AudioDecoderSeekTest.cpp
+     core/EqualizerLowSampleRateTest.cpp
+     core/Sha256Test.cpp
+     core/TrackIdentityTest.cpp
+diff -ruN a/tests/core/AudioDecoderSeekTest.cpp b/tests/core/AudioDecoderSeekTest.cpp
+--- a/tests/core/AudioDecoderSeekTest.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/core/AudioDecoderSeekTest.cpp	2026-10-09 19:24:30.907134690 +0000
+@@ -0,0 +1,81 @@
++#include "Lyric/core/AudioDecoder.hpp"
++#include "support/SyntheticMusic.hpp"
++#include "support/WavWriter.hpp"
++#include <gtest/gtest.h>
++
++#include <cmath>
++#include <filesystem>
++#include <string>
++#include <vector>
++
++using lyric::core::AudioDecoder;
++
++namespace {
++
++namespace fs = std::filesystem;
++
++// Two seconds of 440 Hz followed by two seconds of 880 Hz, mono, 8 kHz.
++std::string writeTwoTones(const std::string& name) {
++    constexpr int rate = 8000;
++    auto first = lyric::testing::makeSineSamples(440.0, 0.5, rate, 2.0, 1);
++    const auto second = lyric::testing::makeSineSamples(880.0, 0.5, rate, 2.0, 1);
++    first.insert(first.end(), second.begin(), second.end());
++    const fs::path path = fs::temp_directory_path() / name;
++    lyric::testing::writeFile(path, lyric::testing::makeWavBytes(first, rate, 1));
++    return path.string();
++}
++
++std::vector<float> decodeFrom(const std::string& path, double startSeconds) {
++    AudioDecoder decoder;
++    AudioDecoder::StreamInfo info;
++    std::vector<float> samples;
++    const bool ok = decoder.decode(
++        path, info,
++        [&](const float* data, int frames) { samples.insert(samples.end(), data, data + frames * info.channelCount); },
++        [] { return true; }, startSeconds);
++    EXPECT_TRUE(ok);
++    return samples;
++}
++
++int zeroCrossings(const std::vector<float>& samples, std::size_t from, std::size_t to) {
++    int count = 0;
++    for (std::size_t i = from + 1; i < to && i < samples.size(); ++i) {
++        if ((samples[i - 1] < 0.0f) != (samples[i] < 0.0f)) {
++            ++count;
++        }
++    }
++    return count;
++}
++
++} // namespace
++
++TEST(AudioDecoderSeekTest, StartingAtZeroDecodesTheWholeFile) {
++    const auto path = writeTwoTones("lyric_seek_zero.wav");
++    EXPECT_NEAR(static_cast<double>(decodeFrom(path, 0.0).size()), 32000.0, 4.0);
++    fs::remove(path);
++}
++
++TEST(AudioDecoderSeekTest, StartingMidFileDeliversOnlyTheRemainingAudio) {
++    const auto path = writeTwoTones("lyric_seek_mid.wav");
++    EXPECT_NEAR(static_cast<double>(decodeFrom(path, 1.0).size()), 24000.0, 4.0);
++    EXPECT_NEAR(static_cast<double>(decodeFrom(path, 3.25).size()), 6000.0, 4.0);
++    fs::remove(path);
++}
++
++TEST(AudioDecoderSeekTest, FirstDeliveredSampleIsFromTheRequestedPosition) {
++    const auto path = writeTwoTones("lyric_seek_content.wav");
++    const auto fromThree = decodeFrom(path, 3.0);  // entirely inside the 880 Hz half
++    ASSERT_GT(fromThree.size(), 7000u);
++    // 880 Hz for 0.875 s -> about 2 * 880 * 0.875 = 1540 zero crossings.
++    EXPECT_NEAR(zeroCrossings(fromThree, 0, 7000), 1540, 12);
++
++    const auto fromOne = decodeFrom(path, 1.0);  // 440 Hz for the first 1 s
++    EXPECT_NEAR(zeroCrossings(fromOne, 0, 7000), 770, 10);
++    fs::remove(path);
++}
++
++TEST(AudioDecoderSeekTest, StartingPastTheEndDeliversNothingAndDoesNotFail) {
++    const auto path = writeTwoTones("lyric_seek_past_end.wav");
++    EXPECT_LT(decodeFrom(path, 10.0).size(), 8u);
++    fs::remove(path);
++}
+diff -ruN a/tests/core/AudioEngineTransportTest.cpp b/tests/core/AudioEngineTransportTest.cpp
+--- a/tests/core/AudioEngineTransportTest.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/core/AudioEngineTransportTest.cpp	2026-10-09 19:24:30.908181309 +0000
+@@ -0,0 +1,475 @@
++// Tests for the transport side of AudioEngine: pause, volume, seek, skip,
++// playNow, and the snapshot()/copyRecentAudio() views the UI polls.
++//
++// These use a RecordingSink throttled to a multiple of real time so the
++// engine stays "mid-song" long enough to be interrupted, and they wait on
++// conditions (with generous timeouts) rather than fixed sleeps.
++
++#include "Lyric/core/AudioEngine.hpp"
++#include "support/RecordingSink.hpp"
++#include "support/SyntheticMusic.hpp"
++#include "support/WavWriter.hpp"
++#include <gtest/gtest.h>
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <filesystem>
++#include <functional>
++#include <memory>
++#include <string>
++#include <thread>
++#include <vector>
++
++using lyric::core::AudioEngine;
++using lyric::core::TransportSnapshot;
++using lyric::testing::RecordingSink;
++using State = lyric::core::TransportSnapshot::State;
++
++namespace {
++
++namespace fs = std::filesystem;
++
++constexpr int kRate = 8000;
++// 400 samples/ms = 50x real time for 8 kHz mono: fast, but slow enough that
++// a 10 s song is still playing when the test interrupts it.
++constexpr int kFastDevice = 400;
++// Real time: for tests that need to watch position advance.
++constexpr int kRealtimeDevice = 8;
++
++std::string writeTone(const std::string& name, double frequency, double seconds, double amplitude = 0.5) {
++    const fs::path path = fs::temp_directory_path() / name;
++    lyric::testing::writeFile(
++        path, lyric::testing::makeWavBytes(lyric::testing::makeSineSamples(frequency, amplitude, kRate, seconds, 1),
++                                           kRate, 1));
++    return path.string();
++}
++
++std::string writeTwoTones(const std::string& name, double firstSeconds, double secondSeconds) {
++    auto samples = lyric::testing::makeSineSamples(440.0, 0.5, kRate, firstSeconds, 1);
++    const auto second = lyric::testing::makeSineSamples(880.0, 0.5, kRate, secondSeconds, 1);
++    samples.insert(samples.end(), second.begin(), second.end());
++    const fs::path path = fs::temp_directory_path() / name;
++    lyric::testing::writeFile(path, lyric::testing::makeWavBytes(samples, kRate, 1));
++    return path.string();
++}
++
++bool waitUntil(const std::function<bool()>& condition, double timeoutSeconds = 20.0) {
++    const auto begin = std::chrono::steady_clock::now();
++    while (!condition()) {
++        if (std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() > timeoutSeconds) {
++            return false;
++        }
++        std::this_thread::sleep_for(std::chrono::milliseconds(2));
++    }
++    return true;
++}
++
++int zeroCrossings(const std::vector<float>& samples, std::size_t from, std::size_t to) {
++    int count = 0;
++    for (std::size_t i = from + 1; i < to && i < samples.size(); ++i) {
++        if ((samples[i - 1] < 0.0f) != (samples[i] < 0.0f)) {
++            ++count;
++        }
++    }
++    return count;
++}
++
++// An engine wired to a recording sink, with direct access to both.
++struct Rig {
++    RecordingSink* sink = nullptr;
++    std::unique_ptr<AudioEngine> engine;
++
++    explicit Rig(int deviceSamplesPerMs) {
++        auto owned = std::make_unique<RecordingSink>(deviceSamplesPerMs);
++        sink = owned.get();
++        engine = std::make_unique<AudioEngine>(std::move(owned));
++        EXPECT_TRUE(engine->prepare(kRate, 1));
++    }
++};
++
++} // namespace
++
++TEST(AudioEngineTransportTest, SnapshotIsIdleBeforeStart) {
++    Rig rig(kFastDevice);
++    const TransportSnapshot snap = rig.engine->snapshot();
++    EXPECT_EQ(snap.state, State::Idle);
++    EXPECT_TRUE(snap.trackPath.empty());
++    EXPECT_EQ(snap.trackSerial, 0u);
++}
++
++TEST(AudioEngineTransportTest, SnapshotReportsTrackPositionAndDurationWhilePlaying) {
++    const auto a = writeTone("lyric_tr_snap.wav", 440.0, 6.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->enqueue(a);
++    ASSERT_TRUE(rig.engine->start());
++
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().positionSeconds > 0.5; }));
++    const TransportSnapshot snap = rig.engine->snapshot();
++    EXPECT_EQ(snap.state, State::Playing);
++    EXPECT_EQ(snap.trackPath, a);
++    EXPECT_EQ(snap.trackSerial, 1u);
++    EXPECT_NEAR(snap.durationSeconds, 6.0, 0.01);
++    // Position tracks what has been "heard", not what has been decoded: at
++    // real-time speed after about half a second it must be nowhere near the
++    // 5 s the engine has already buffered.
++    EXPECT_LT(snap.positionSeconds, 2.0);
++
++    rig.engine->stop();
++    fs::remove(a);
++}
++
++TEST(AudioEngineTransportTest, FinishesAndReportsFinishedOnceEverythingHasBeenHeard) {
++    const auto a = writeTone("lyric_tr_finish.wav", 440.0, 2.0);
++    Rig rig(kFastDevice);
++    rig.engine->enqueue(a);
++    ASSERT_TRUE(rig.engine->start());
++
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    EXPECT_NEAR(rig.engine->snapshot().positionSeconds, 2.0, 0.05);
++    rig.engine->stop();
++    fs::remove(a);
++}
++
++TEST(AudioEngineTransportTest, TrackChangeBecomesVisibleWhenTheNewTrackIsAudibleNotWhenItIsDecoded) {
++    // A (3 s) then B (3 s) with a 1 s crossfade: B enters at 2 s of output
++    // and is the dominant track from 2.5 s. The snapshot must flip to B at
++    // that audible moment, with B's position about 0.5 s - even though the
++    // engine decoded B within milliseconds of starting.
++    const auto a = writeTone("lyric_tr_a.wav", 440.0, 3.0);
++    const auto b = writeTone("lyric_tr_b.wav", 880.0, 3.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->setCrossfadeDuration(1.0);
++    rig.engine->enqueue(a);
++    rig.engine->enqueue(b);
++    ASSERT_TRUE(rig.engine->start());
++
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackSerial == 1; }));
++    EXPECT_EQ(rig.engine->snapshot().trackPath, a);
++
++    TransportSnapshot flipped;
++    ASSERT_TRUE(waitUntil([&] {
++        flipped = rig.engine->snapshot();
++        return flipped.trackSerial == 2;
++    }));
++    EXPECT_EQ(flipped.trackPath, b);
++    EXPECT_NEAR(flipped.positionSeconds, 0.5, 0.15);
++    EXPECT_NEAR(flipped.durationSeconds, 3.0, 0.01);
++
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    rig.engine->stop();
++    fs::remove(a);
++    fs::remove(b);
++}
++
++TEST(AudioEngineTransportTest, PauseStopsConsumptionAndFreezesPositionThenResumeContinues) {
++    const auto a = writeTone("lyric_tr_pause.wav", 440.0, 8.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->enqueue(a);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 800; }));
++
++    rig.engine->pause();
++    EXPECT_TRUE(rig.engine->isPaused());
++    std::this_thread::sleep_for(std::chrono::milliseconds(60));  // let any in-flight sample land
++    const std::size_t frozenCount = rig.sink->recordedCount();
++    const double frozenPosition = rig.engine->snapshot().positionSeconds;
++    EXPECT_EQ(rig.engine->snapshot().state, State::Paused);
++
++    std::this_thread::sleep_for(std::chrono::milliseconds(300));
++    EXPECT_EQ(rig.sink->recordedCount(), frozenCount);
++    EXPECT_DOUBLE_EQ(rig.engine->snapshot().positionSeconds, frozenPosition);
++
++    rig.engine->resume();
++    EXPECT_FALSE(rig.engine->isPaused());
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > frozenCount + 400; }));
++    EXPECT_GT(rig.engine->snapshot().positionSeconds, frozenPosition);
++
++    rig.engine->stop();
++    fs::remove(a);
++}
++
++TEST(AudioEngineTransportTest, VolumeScalesTheOutputAndIsClamped) {
++    const auto a = writeTone("lyric_tr_vol.wav", 440.0, 3.0, 0.8);
++    Rig rig(kFastDevice);
++    rig.engine->setVolume(0.25f);
++    EXPECT_FLOAT_EQ(rig.engine->volume(), 0.25f);
++    rig.engine->enqueue(a);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    rig.engine->stop();
++
++    float peak = 0.0f;
++    for (float s : rig.sink->samples()) {
++        peak = std::max(peak, std::abs(s));
++    }
++    EXPECT_NEAR(peak, 0.2f, 0.01f);  // 0.8 * 0.25
++
++    rig.engine->setVolume(7.0f);
++    EXPECT_FLOAT_EQ(rig.engine->volume(), 1.0f);
++    rig.engine->setVolume(-1.0f);
++    EXPECT_FLOAT_EQ(rig.engine->volume(), 0.0f);
++    fs::remove(a);
++}
++
++TEST(AudioEngineTransportTest, SeekJumpsToTheTargetAndDiscardsTheBufferedAudio) {
++    // 2 s of 440 Hz then 2 s of 880 Hz. Seek to 3 s: everything heard after
++    // the jump must be the 880 Hz half, and the 5 s the engine had queued
++    // from the old position must not leak out.
++    const auto a = writeTwoTones("lyric_tr_seek.wav", 2.0, 2.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->enqueue(a);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 600; }));
++    const auto serialBefore = rig.engine->snapshot().trackSerial;
++
++    ASSERT_TRUE(rig.engine->seek(3.0));
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().positionSeconds >= 2.99; }));
++    const TransportSnapshot after = rig.engine->snapshot();
++    EXPECT_LT(after.positionSeconds, 3.5);
++    EXPECT_EQ(after.trackSerial, serialBefore) << "a seek is not a track change";
++
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    rig.engine->stop();
++
++    const auto& heard = rig.sink->samples();
++    ASSERT_GT(heard.size(), 8000u);
++    // The final second is the 880 Hz half: ~1760 zero crossings across 8000 samples.
++    EXPECT_NEAR(zeroCrossings(heard, heard.size() - 8000, heard.size()), 1760, 25);
++    // And the old position's queued audio (up to ~4 s more of 440 Hz) was dropped:
++    // what we heard is the short pre-seek stretch plus the final 1 s, not the 4 s file.
++    EXPECT_LT(heard.size(), 8000u + 8000u * 2u);
++    fs::remove(a);
++}
++
++TEST(AudioEngineTransportTest, SeekWorksWhilePaused) {
++    const auto a = writeTwoTones("lyric_tr_seekpaused.wav", 3.0, 3.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->enqueue(a);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 600; }));
++
++    rig.engine->pause();
++    std::this_thread::sleep_for(std::chrono::milliseconds(60));
++    ASSERT_TRUE(rig.engine->seek(4.0));
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().positionSeconds >= 3.99; }));
++    EXPECT_EQ(rig.engine->snapshot().state, State::Paused);
++    EXPECT_NEAR(rig.engine->snapshot().positionSeconds, 4.0, 0.1);
++
++    const std::size_t countWhilePaused = rig.sink->recordedCount();
++    rig.engine->resume();
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > countWhilePaused + 400; }));
++    rig.engine->stop();
++    fs::remove(a);
++}
++
++TEST(AudioEngineTransportTest, SeekPastTheEndIsClampedToTheTrack) {
++    const auto a = writeTone("lyric_tr_seekend.wav", 440.0, 3.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->enqueue(a);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 400; }));
++
++    ASSERT_TRUE(rig.engine->seek(500.0));
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    EXPECT_NEAR(rig.engine->snapshot().positionSeconds, 3.0, 0.1);
++    rig.engine->stop();
++    fs::remove(a);
++}
++
++TEST(AudioEngineTransportTest, SeekAndSkipAreRejectedWhenNothingIsRunning) {
++    Rig rig(kFastDevice);
++    EXPECT_FALSE(rig.engine->seek(1.0));
++    EXPECT_FALSE(rig.engine->skipToNext());
++}
++
++// Note: at 8 kHz mono the engine has already mixed all of A and B into the
++// output buffer by the time the skip arrives, so this also covers "skip when
++// the next track was pre-mixed" - it must play B, not discard it with A's tail.
++TEST(AudioEngineTransportTest, SkipToNextCutsToTheNextTrackImmediately) {
++    const auto a = writeTone("lyric_tr_skip_a.wav", 440.0, 10.0);
++    const auto b = writeTone("lyric_tr_skip_b.wav", 880.0, 2.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->enqueue(a);
++    rig.engine->enqueue(b);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 400; }));
++
++    ASSERT_TRUE(rig.engine->skipToNext());
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackSerial == 2; }));
++    EXPECT_EQ(rig.engine->snapshot().trackPath, b);
++    EXPECT_LT(rig.engine->snapshot().positionSeconds, 0.3);
++    EXPECT_TRUE(rig.engine->queuedPaths().empty());
++
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    rig.engine->stop();
++    // A's 10 s were not played out: we heard well under A + B.
++    EXPECT_LT(rig.sink->samples().size(), static_cast<std::size_t>(kRate * 6));
++    fs::remove(a);
++    fs::remove(b);
++}
++
++TEST(AudioEngineTransportTest, SeekInATrackWhoseSuccessorIsAlreadyMixedIntoTheBufferStillPlaysTheSuccessorAfterwards) {
++    // Regression: the engine runs seconds ahead of the speakers, so while A is
++    // still audible, B may already have been crossfaded into the output buffer.
++    // A seek in A throws that buffer away; B must go back in the queue rather
++    // than vanish, and the seek must land in A, not in whatever the producer
++    // happens to be decoding.
++    const auto a = writeTone("lyric_tr_ahead_a.wav", 440.0, 6.0);
++    const auto b = writeTone("lyric_tr_ahead_b.wav", 880.0, 2.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->setCrossfadeDuration(1.0);
++    rig.engine->enqueue(a);
++    rig.engine->enqueue(b);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 400; }));
++    // At 8 kHz mono the 5 s buffer is a minute of audio, so B is certainly
++    // mixed in already while A is only 0.05 s into playback.
++    ASSERT_TRUE(rig.engine->queuedPaths().empty());
++
++    ASSERT_TRUE(rig.engine->seek(4.0));
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().positionSeconds >= 3.99; }));
++    EXPECT_EQ(rig.engine->snapshot().trackPath, a);
++    EXPECT_EQ(rig.engine->snapshot().trackSerial, 1u);
++
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackSerial == 2; }));
++    EXPECT_EQ(rig.engine->snapshot().trackPath, b);
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    rig.engine->stop();
++    fs::remove(a);
++    fs::remove(b);
++}
++
++TEST(AudioEngineTransportTest, SkippingTheLastTrackFinishesPlayback) {
++    const auto a = writeTone("lyric_tr_skiplast.wav", 440.0, 10.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->enqueue(a);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 400; }));
++
++    ASSERT_TRUE(rig.engine->skipToNext());
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    rig.engine->stop();
++    fs::remove(a);
++}
++
++TEST(AudioEngineTransportTest, SkipDuringACrossfadeHandsOverToTheIncomingTrack) {
++    const auto a = writeTone("lyric_tr_fadeskip_a.wav", 440.0, 4.0);
++    const auto b = writeTone("lyric_tr_fadeskip_b.wav", 880.0, 4.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->setCrossfadeDuration(2.0);
++    rig.engine->enqueue(a);
++    rig.engine->enqueue(b);
++    ASSERT_TRUE(rig.engine->start());
++
++    // The fade starts at 2 s of output; skip shortly after the engine has begun it.
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().positionSeconds > 2.1; }));
++    ASSERT_TRUE(rig.engine->skipToNext());
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackSerial == 2; }));
++    EXPECT_EQ(rig.engine->snapshot().trackPath, b);
++    EXPECT_LT(rig.engine->snapshot().positionSeconds, 1.0);
++
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    rig.engine->stop();
++    fs::remove(a);
++    fs::remove(b);
++}
++
++TEST(AudioEngineTransportTest, PlayNowInterruptsAndThenResumesTheQueue) {
++    const auto a = writeTone("lyric_tr_now_a.wav", 440.0, 10.0);
++    const auto b = writeTone("lyric_tr_now_b.wav", 660.0, 2.0);
++    const auto c = writeTone("lyric_tr_now_c.wav", 880.0, 2.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->enqueue(a);
++    rig.engine->enqueue(b);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 400; }));
++
++    ASSERT_TRUE(rig.engine->playNow(c));
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackSerial == 2; }));
++    EXPECT_EQ(rig.engine->snapshot().trackPath, c);
++
++    // c plays, then b - the track that had been next before the interruption.
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackSerial == 3; }));
++    EXPECT_EQ(rig.engine->snapshot().trackPath, b);
++
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    rig.engine->stop();
++    fs::remove(a);
++    fs::remove(b);
++    fs::remove(c);
++}
++
++TEST(AudioEngineTransportTest, PlayNowStartsTheEngineWhenIdleAndWhenPreviousRunHasFinished) {
++    const auto a = writeTone("lyric_tr_idle_a.wav", 440.0, 1.0);
++    const auto b = writeTone("lyric_tr_idle_b.wav", 880.0, 1.0);
++    Rig rig(kFastDevice);
++
++    ASSERT_TRUE(rig.engine->playNow(a));
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
++    EXPECT_EQ(rig.engine->snapshot().trackPath, a);
++
++    // After a finished run it must start again, and the old run's audio must not leak in.
++    ASSERT_TRUE(rig.engine->playNow(b));
++    ASSERT_TRUE(waitUntil([&] {
++        const auto snap = rig.engine->snapshot();
++        return snap.state == State::Finished && snap.trackPath == b;
++    }));
++    rig.engine->stop();
++    fs::remove(a);
++    fs::remove(b);
++}
++
++TEST(AudioEngineTransportTest, PlayNowResumesIfPaused) {
++    const auto a = writeTone("lyric_tr_nowpaused_a.wav", 440.0, 5.0);
++    const auto b = writeTone("lyric_tr_nowpaused_b.wav", 880.0, 2.0);
++    Rig rig(kRealtimeDevice);
++    rig.engine->enqueue(a);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 400; }));
++    rig.engine->pause();
++
++    ASSERT_TRUE(rig.engine->playNow(b));
++    EXPECT_FALSE(rig.engine->isPaused());
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackPath == b; }));
++    rig.engine->stop();
++    fs::remove(a);
++    fs::remove(b);
++}
++
++TEST(AudioEngineTransportTest, RecentAudioIsTheAudibleSignalAndFreezesWhilePaused) {
++    const auto a = writeTone("lyric_tr_pcm.wav", 440.0, 8.0, 0.5);
++    Rig rig(kRealtimeDevice);
++    rig.engine->enqueue(a);
++    ASSERT_TRUE(rig.engine->start());
++    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().positionSeconds > 0.6; }));
++
++    std::vector<float> window(1024);
++    EXPECT_EQ(rig.engine->copyRecentAudio(window.data(), window.size()), window.size());
++    float peak = 0.0f;
++    for (float s : window) {
++        peak = std::max(peak, std::abs(s));
++    }
++    EXPECT_NEAR(peak, 0.5f, 0.02f);
++    // 1024 samples at 8 kHz of 440 Hz = 0.128 s -> about 112 zero crossings.
++    EXPECT_NEAR(zeroCrossings(window, 0, window.size()), 112, 4);
++
++    rig.engine->pause();
++    std::this_thread::sleep_for(std::chrono::milliseconds(60));
++    std::vector<float> first(512);
++    std::vector<float> second(512);
++    rig.engine->copyRecentAudio(first.data(), first.size());
++    std::this_thread::sleep_for(std::chrono::milliseconds(100));
++    rig.engine->copyRecentAudio(second.data(), second.size());
++    EXPECT_EQ(first, second);
++
++    rig.engine->stop();
++    fs::remove(a);
++}
++
++TEST(AudioEngineTransportTest, RecentAudioIsZeroPaddedBeforeEnoughHasPlayed) {
++    Rig rig(kFastDevice);
++    std::vector<float> window(256, 9.0f);
++    EXPECT_EQ(rig.engine->copyRecentAudio(window.data(), window.size()), 0u);
++    EXPECT_TRUE(std::all_of(window.begin(), window.end(), [](float s) { return s == 0.0f; }));
++}
+diff -ruN a/tests/support/RecordingSink.hpp b/tests/support/RecordingSink.hpp
+--- a/tests/support/RecordingSink.hpp	2026-10-09 19:24:30.879884474 +0000
++++ b/tests/support/RecordingSink.hpp	2026-10-09 19:24:30.905951655 +0000
+@@ -7,6 +7,8 @@
+ 
+ #include <atomic>
+ #include <chrono>
++#include <cstddef>
++#include <cstdint>
+ #include <thread>
+ #include <vector>
+ 
+@@ -25,9 +27,23 @@
+         thread_ = std::thread([this, &source]() {
+             int consumedThisMillisecond = 0;
+             for (;;) {
++                // Honour a discardBuffered() request first, even while paused.
++                const std::uint32_t requested = flushRequested_.load(std::memory_order_acquire);
++                if (requested != flushDone_.load(std::memory_order_relaxed)) {
++                    float dropped = 0.0f;
++                    while (source.pop(dropped)) {
++                    }
++                    flushDone_.store(requested, std::memory_order_release);
++                    continue;
++                }
++                if (paused_ && !stopping_) {
++                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
++                    continue;
++                }
+                 float sample = 0.0f;
+                 if (source.pop(sample)) {
+-                    samples_.push_back(sample);
++                    samples_.push_back(sample * volume_.load());
++                    recordedCount_.store(samples_.size(), std::memory_order_release);
+                     if (samplesPerMillisecond_ > 0 && !stopping_ && ++consumedThisMillisecond >= samplesPerMillisecond_) {
+                         consumedThisMillisecond = 0;
+                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+@@ -49,12 +65,29 @@
+         }
+     }
+ 
++    void setPaused(bool paused) override { paused_ = paused; }
++    void setVolume(float linearGain) override { volume_ = linearGain; }
++    void discardBuffered() override {
++        const std::uint32_t request = flushRequested_.fetch_add(1) + 1;
++        while (flushDone_.load(std::memory_order_acquire) != request) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(1));
++        }
++    }
++
+     /// Everything played. Only read after stop().
+     const std::vector<float>& samples() const { return samples_; }
+ 
++    /// How many samples have been "played" so far; safe to read at any time.
++    std::size_t recordedCount() const { return recordedCount_.load(std::memory_order_acquire); }
++
+ private:
+     int samplesPerMillisecond_;
+     std::atomic<bool> stopping_{false};
++    std::atomic<bool> paused_{false};
++    std::atomic<float> volume_{1.0f};
++    std::atomic<std::uint32_t> flushRequested_{0};
++    std::atomic<std::uint32_t> flushDone_{0};
++    std::atomic<std::size_t> recordedCount_{0};
+     std::thread thread_;
+     std::vector<float> samples_;
+ };

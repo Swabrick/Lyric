@@ -14,6 +14,9 @@ add_library(lyric_core STATIC
     Fft.cpp
     TempoAnalyzer.cpp
     KeyAnalyzer.cpp
+    Energy.cpp
+    Lyrics.cpp
+    MediaMetadata.cpp
     TrackAnalyzer.cpp
     TrackAnalysisCache.cpp
     TransitionPlanner.cpp

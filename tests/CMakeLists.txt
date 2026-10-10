@@ -15,6 +15,11 @@ add_executable(lyric_tests
     core/TransitionPlannerTest.cpp
     core/TrackAnalysisCacheTest.cpp
     core/AudioEngineTest.cpp
+    core/AudioEngineTransportTest.cpp
+    core/AudioDecoderSeekTest.cpp
+    core/LyricsTest.cpp
+    core/EnergyTest.cpp
+    core/MediaMetadataTest.cpp
     core/EqualizerLowSampleRateTest.cpp
     core/Sha256Test.cpp
     core/TrackIdentityTest.cpp

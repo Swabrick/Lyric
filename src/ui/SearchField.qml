@@ -1,0 +1,74 @@
+import QtQuick
+
+// The pill-shaped search box in the top bar.
+Rectangle {
+    id: root
+
+    property alias text: input.text
+    property string placeholder: qsTr("Search songs, artists, albums...")
+    signal accepted()
+    signal cleared()
+
+    implicitHeight: Theme.searchHeight
+    radius: height / 2
+    color: input.activeFocus || hover.hovered ? Theme.pillHover : Theme.pill
+
+    Behavior on color { ColorAnimation { duration: Theme.hoverMs } }
+
+    function focusField() { input.forceActiveFocus() }
+
+    Icon {
+        x: 16
+        anchors.verticalCenter: parent.verticalCenter
+        name: "search"
+        size: 18
+        color: Theme.textSecondary
+    }
+
+    TextInput {
+        id: input
+        x: 48
+        anchors.verticalCenter: parent.verticalCenter
+        width: parent.width - 48 - 44
+        clip: true
+        color: Theme.textPrimary
+        selectionColor: Theme.accent
+        selectedTextColor: Theme.accentText
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontSmall + 0.5
+        onAccepted: root.accepted()
+
+        Text {
+            visible: !input.text.length
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.placeholder
+            color: Theme.textPlaceholder
+            font: input.font
+        }
+    }
+
+    // Clear button, only while there is text.
+    Item {
+        visible: input.text.length > 0
+        anchors.right: parent.right
+        anchors.rightMargin: 10
+        anchors.verticalCenter: parent.verticalCenter
+        width: 24
+        height: 24
+
+        Icon { anchors.centerIn: parent; name: "close"; size: 14; color: Theme.textSecondary }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        TapHandler {
+            onTapped: {
+                input.text = ""
+                root.cleared()
+            }
+        }
+    }
+
+    HoverHandler {
+        id: hover
+        cursorShape: Qt.IBeamCursor
+    }
+    TapHandler { onTapped: input.forceActiveFocus() }
+}

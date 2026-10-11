@@ -1,47 +1,48 @@
-// This is a temporary smoke-test entry point. Its only job is to prove the
-// full toolchain works end to end: CMake finds Qt6, clang++ compiles it,
-// Ninja links it, and the resulting .exe actually opens a window.
+// Lyric application entry point.
 //
-// This will be replaced with the real application bootstrap once we start
-// building out src/core, src/video, src/catalog, src/ui and src/platform.
+// Starts Qt Quick and loads the "Lyric.UI" QML module (src/ui). The engine
+// libraries (lyric_core, lyric_video, ...) contain no Qt code; screens reach
+// them through small QObject adapters registered here as they are added.
 
+#include <QByteArray>
+#include <QDir>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
-#include <iostream>
+#include <QUrl>
 
-int main(int argc, char *argv[])
-{
+namespace {
+
+// The runtime-DLL copy step puts Qt's DLLs next to lyric.exe, but Qt also
+// needs its QML modules and platform plugin from its install tree. CMake
+// tells us where that is; point Qt at it unless the environment already does.
+void pointQtAtItsInstallTree() {
+#ifdef LYRIC_QT_QML_DIR
+    if (qEnvironmentVariableIsEmpty("QML2_IMPORT_PATH") && QDir(QStringLiteral(LYRIC_QT_QML_DIR)).exists()) {
+        qputenv("QML2_IMPORT_PATH", QByteArrayLiteral(LYRIC_QT_QML_DIR));
+    }
+#endif
+#ifdef LYRIC_QT_PLUGIN_DIR
+    if (qEnvironmentVariableIsEmpty("QT_PLUGIN_PATH") && QDir(QStringLiteral(LYRIC_QT_PLUGIN_DIR)).exists()) {
+        qputenv("QT_PLUGIN_PATH", QByteArrayLiteral(LYRIC_QT_PLUGIN_DIR));
+    }
+#endif
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    pointQtAtItsInstallTree();
+
     QGuiApplication app(argc, argv);
+    QGuiApplication::setApplicationName(QStringLiteral("Lyric"));
+    QGuiApplication::setOrganizationName(QStringLiteral("Lyric"));
 
     QQmlApplicationEngine engine;
-    engine.loadData(R"(
-        import QtQuick
-        import QtQuick.Window
+    QObject::connect(
+        &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
+        [](const QUrl&) { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
 
-        Window {
-            visible: true
-            width: 480
-            height: 270
-            title: "Lyric - Environment Check"
-
-            Rectangle {
-                anchors.fill: parent
-                color: "#1a1a2e"
-
-                Text {
-                    anchors.centerIn: parent
-                    text: "Lyric toolchain is working."
-                    color: "white"
-                    font.pixelSize: 20
-                }
-            }
-        }
-    )");
-
-    if (engine.rootObjects().isEmpty()) {
-        std::cerr << "Failed to load QML - check your Qt6 installation.\n";
-        return -1;
-    }
+    engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Lyric/UI/Main.qml")));
 
     return app.exec();
 }

@@ -1,0 +1,74 @@
+# The Lyric user interface: a QML module ("Lyric.UI") compiled into the `lyric`
+# executable.
+#
+# This is include()d from src/CMakeLists.txt, NOT add_subdirectory()'d: Qt's
+# qt_add_qml_module() must run in the same directory scope as the executable it
+# extends, otherwise the build has a dependency cycle (a known limitation of
+# Qt 6.4 - 6.5).
+#
+# Keep the engine libraries Qt-free: this folder is the only place that knows
+# about QML. Screens talk to the engine through small QObject adapters (added
+# alongside the screens that need them).
+
+set(LYRIC_UI_DIR "${CMAKE_CURRENT_LIST_DIR}")
+
+# Paths are relative to src/ui. Add every new .qml file here.
+set(LYRIC_UI_QML
+    Main.qml
+    Theme.qml
+    Icons.qml
+    Icon.qml
+    Panel.qml
+    SidePanel.qml
+    Chip.qml
+    NavItem.qml
+    PlaylistRow.qml
+    Sidebar.qml
+    SearchField.qml
+    Avatar.qml
+    TopBar.qml
+    EmptyState.qml
+    PageFrame.qml
+    pages/HomePage.qml
+    pages/SearchPage.qml
+    pages/LibraryPage.qml
+    pages/PlaylistsPage.qml
+    pages/SettingsPage.qml
+    pages/NowPlayingPage.qml
+)
+set(LYRIC_UI_RESOURCES
+    fonts/Inter-Light.ttf
+    fonts/Inter-Regular.ttf
+    fonts/Inter-Medium.ttf
+    fonts/Inter-SemiBold.ttf
+    fonts/Inter-LICENSE.txt
+)
+
+# Make the files appear in the module under their short names
+# (Lyric/UI/Main.qml rather than Lyric/UI/ui/Main.qml).
+set(_qml_files "")
+foreach(_f IN LISTS LYRIC_UI_QML LYRIC_UI_RESOURCES)
+    set_source_files_properties("${LYRIC_UI_DIR}/${_f}" PROPERTIES QT_RESOURCE_ALIAS "${_f}")
+endforeach()
+foreach(_f IN LISTS LYRIC_UI_QML)
+    list(APPEND _qml_files "${LYRIC_UI_DIR}/${_f}")
+endforeach()
+set(_resources "")
+foreach(_f IN LISTS LYRIC_UI_RESOURCES)
+    list(APPEND _resources "${LYRIC_UI_DIR}/${_f}")
+endforeach()
+
+# Theme and Icons are singletons: one shared instance, used as `Theme.accent`.
+set_source_files_properties("${LYRIC_UI_DIR}/Theme.qml" "${LYRIC_UI_DIR}/Icons.qml"
+    PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+)
+
+qt_add_qml_module(lyric
+    URI Lyric.UI
+    VERSION 1.0
+    # Explicit so the resource path is the same on every Qt 6 version:
+    # qrc:/qt/qml/Lyric/UI/Main.qml
+    RESOURCE_PREFIX /qt/qml
+    QML_FILES ${_qml_files}
+    RESOURCES ${_resources}
+)

@@ -25,6 +25,21 @@ target_link_libraries(lyric
         Qt6::Quick
 )
 
+# Where Qt's QML modules and plugins live, so main.cpp can find them even
+# though the runtime-DLL copy step only copies DLLs (see main.cpp).
+if(DEFINED QT6_INSTALL_PREFIX AND DEFINED QT6_INSTALL_QML)
+    target_compile_definitions(lyric PRIVATE
+        LYRIC_QT_QML_DIR="${QT6_INSTALL_PREFIX}/${QT6_INSTALL_QML}")
+endif()
+if(DEFINED QT6_INSTALL_PREFIX AND DEFINED QT6_INSTALL_PLUGINS)
+    target_compile_definitions(lyric PRIVATE
+        LYRIC_QT_PLUGIN_DIR="${QT6_INSTALL_PREFIX}/${QT6_INSTALL_PLUGINS}")
+endif()
+
+# The user interface (QML module "Lyric.UI"). include(), not add_subdirectory():
+# see the note at the top of ui/UiModule.cmake.
+include(ui/UiModule.cmake)
+
 # NOTE: DLL deployment for this target is handled once, for all
 # executables together, at the end of the root CMakeLists.txt - see
 # cmake/CopyRuntimeDependencies.cmake for why it's done that way.

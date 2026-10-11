@@ -1,0 +1,80 @@
+import QtQuick
+
+// A playlist in the sidebar: cover thumbnail, name, song count.
+Rectangle {
+    id: root
+
+    property string title: ""
+    property string subtitle: ""
+    property url cover: ""
+    signal clicked()
+
+    height: 54
+    radius: Theme.rowRadius
+    color: hover.hovered ? Theme.navHover : "transparent"
+
+    Behavior on color { ColorAnimation { duration: Theme.hoverMs } }
+
+    Rectangle {
+        id: thumb
+        x: 8
+        anchors.verticalCenter: parent.verticalCenter
+        width: 36
+        height: 36
+        radius: Theme.thumbRadius
+        clip: true
+        gradient: Gradient {
+            GradientStop { position: 0; color: "#3A2F2B" }
+            GradientStop { position: 1; color: "#1B1718" }
+        }
+
+        Image {
+            anchors.fill: parent
+            source: root.cover
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            visible: status === Image.Ready
+        }
+        Icon {
+            anchors.centerIn: parent
+            name: "note"
+            size: 16
+            color: Theme.accent
+            opacity: 0.55
+            visible: root.cover == ""
+        }
+    }
+
+    Column {
+        anchors.left: thumb.right
+        anchors.leftMargin: 12
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 2
+
+        Text {
+            width: parent.width
+            text: root.title
+            elide: Text.ElideRight
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall + 0.5
+            font.weight: Font.Medium
+        }
+        Text {
+            width: parent.width
+            text: root.subtitle
+            elide: Text.ElideRight
+            color: Theme.textTertiary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontCaption
+        }
+    }
+
+    HoverHandler {
+        id: hover
+        cursorShape: Qt.PointingHandCursor
+    }
+    TapHandler { onTapped: root.clicked() }
+}

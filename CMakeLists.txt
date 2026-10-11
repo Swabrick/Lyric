@@ -27,7 +27,7 @@ include(CopyRuntimeDependencies)  # provides copy_runtime_dependencies_for_targe
 # ---- Dependencies ----
 
 # Qt6: UI framework (Module 5)
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Qml Quick)
 qt_standard_project_setup()
 
 # SQLite3: persistent shuffle-deck / playback-state storage (Module 2)

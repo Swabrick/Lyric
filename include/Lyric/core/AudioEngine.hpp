@@ -193,11 +193,26 @@ public:
     /// click-to-play and "previous".
     bool playNow(const std::string& path);
 
+    /// Replaces EVERYTHING that would play (the queue and any tracks already
+    /// mixed in ahead of the speakers) with `order`, and starts `order[0]`
+    /// immediately, with no fade; `order[1..]` become the new queue. Resumes
+    /// if paused and starts the engine if it isn't running. An empty `order`
+    /// stops playback. This is the one primitive behind "click a track in the
+    /// queue", "previous track" and "play these files now".
+    bool playOrder(const std::vector<std::string>& order);
+
     /// What is audible now. Cheap enough to poll every frame (~60 Hz).
     TransportSnapshot snapshot() const;
 
-    /// Tracks still waiting in the queue, in play order (the "Up Next" list).
+    /// Tracks still waiting in the queue, in play order. This does NOT include
+    /// tracks the engine has already mixed into the output ahead of what is
+    /// audible - for the "Up Next" list use upcomingPaths().
     std::vector<std::string> queuedPaths() const;
+
+    /// Everything that will play after the audible track, in order: tracks
+    /// already mixed in ahead of the speakers, then the queue. This is what
+    /// the user thinks of as "up next".
+    std::vector<std::string> upcomingPaths() const;
 
     /// Copies the last `frames` frames of what is AUDIBLE (post-EQ, mono mix)
     /// into `mono`, oldest first, zero-padded at the front if playback has
@@ -240,6 +255,8 @@ private:
         double durationSeconds = 0.0;
         long trackFrameAtStart = 0;
     };
+    /// Frames the sound device (or test sink) has taken so far; one monotonic number.
+    std::uint64_t consumedFrames() const;
     void addMarker(std::uint64_t outputFrame, const std::string& path, double sampleRate, double durationSeconds,
                    long trackFrameAtStart, bool newTrack);
 
@@ -271,6 +288,12 @@ private:
     mutable std::mutex queueMutex_;
     std::deque<std::string> queue_;
     std::optional<std::string> playNowPath_;  // guarded by queueMutex_
+    std::optional<std::vector<std::string>> pendingOrder_;  // guarded by queueMutex_ (playOrder)
+    // A track popped from the queue whose marker hasn't been registered yet
+    // (it is being opened/analysed). Without this it would be in neither the
+    // queue nor the markers, so upcomingPaths() would flicker and a skip
+    // would lose it. Guarded by queueMutex_.
+    std::optional<std::string> inFlightPath_;
     std::shared_ptr<TrackAnalysisCache> runCache_;  // engine thread only
 
     // Transport state.

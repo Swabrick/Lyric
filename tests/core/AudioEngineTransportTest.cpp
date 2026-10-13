@@ -98,6 +98,58 @@ TEST(AudioEngineTransportTest, SnapshotIsIdleBeforeStart) {
     EXPECT_EQ(snap.trackSerial, 0u);
 }
 
+TEST(AudioEngineTransportTest, SnapshotNeverRegressesWhileTheEngineIsBusyProducing) {
+    // Regression for a race seen on Windows: the snapshot worked out "how much
+    // has been heard" from two counters read an instant apart. If the engine
+    // pushed between the reads, the answer briefly went BACKWARDS, so a track
+    // that had just become audible looked "not started" again: the title blinked
+    // empty and the position jumped. Poll as fast as possible while the engine
+    // is producing flat out and demand a monotonic, never-empty picture.
+    const auto a = writeTone("lyric_tr_mono_a.wav", 440.0, 4.0);
+    const auto b = writeTone("lyric_tr_mono_b.wav", 660.0, 4.0);
+    const auto c = writeTone("lyric_tr_mono_c.wav", 880.0, 4.0);
+    Rig rig(kFastDevice);
+    rig.engine->setCrossfadeDuration(0.5);
+    rig.engine->enqueue(a);
+    rig.engine->enqueue(b);
+    rig.engine->enqueue(c);
+    ASSERT_TRUE(rig.engine->start());
+
+    std::uint64_t lastSerial = 0;
+    double lastPosition = 0.0;
+    int regressions = 0;
+    int blanks = 0;
+    long polls = 0;
+    const auto begin = std::chrono::steady_clock::now();
+    for (;;) {
+        const TransportSnapshot snap = rig.engine->snapshot();
+        ++polls;
+        if (snap.trackSerial < lastSerial) {
+            ++regressions;
+        }
+        if (lastSerial != 0 && (snap.trackSerial == 0 || snap.trackPath.empty())) {
+            ++blanks;
+        }
+        if (snap.trackSerial == lastSerial && snap.positionSeconds + 1e-9 < lastPosition) {
+            ++regressions;
+        }
+        lastSerial = std::max(lastSerial, snap.trackSerial);
+        lastPosition = snap.trackSerial == lastSerial ? snap.positionSeconds : 0.0;
+        if (snap.state == State::Finished ||
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() > 30.0) {
+            break;
+        }
+    }
+    rig.engine->stop();
+
+    EXPECT_EQ(lastSerial, 3u) << "all three tracks should have been heard";
+    EXPECT_EQ(regressions, 0) << "serial or position went backwards (" << polls << " polls)";
+    EXPECT_EQ(blanks, 0) << "the track path/serial blanked after a track had been shown (" << polls << " polls)";
+    fs::remove(a);
+    fs::remove(b);
+    fs::remove(c);
+}
+
 TEST(AudioEngineTransportTest, SnapshotReportsTrackPositionAndDurationWhilePlaying) {
     const auto a = writeTone("lyric_tr_snap.wav", 440.0, 6.0);
     Rig rig(kRealtimeDevice);
@@ -401,6 +453,120 @@ TEST(AudioEngineTransportTest, PlayNowInterruptsAndThenResumesTheQueue) {
     fs::remove(a);
     fs::remove(b);
     fs::remove(c);
+}
+
+TEST(AudioEngineTransportTest, UpcomingIncludesTracksAlreadyMixedInAheadOfTheSpeakers) {
+    // queuedPaths() would be empty here (the engine has pulled B and C out of
+    // the queue and mixed them in), but the user still sees them as "up next".
+    const auto a = writeTone("lyric_tr_up_a.wav", 440.0, 8.0);
+    const auto b = writeTone("lyric_tr_up_b.wav", 660.0, 2.0);
+    const auto c = writeTone("lyric_tr_up_c.wav", 880.0, 2.0);
+    Rig rig(kRealtimeDevice);
+    rig.engine->setCrossfadeDuration(1.0);
+    rig.engine->enqueue(a);
+    rig.engine->enqueue(b);
+    rig.engine->enqueue(c);
+    ASSERT_TRUE(rig.engine->start());
+    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 400; }));
+
+    ASSERT_TRUE(waitUntil([&] { return rig.engine->upcomingPaths().size() == 2; }));
+    EXPECT_EQ(rig.engine->upcomingPaths(), (std::vector<std::string>{b, c}));
+    EXPECT_EQ(rig.engine->snapshot().trackPath, a);
+
+    ASSERT_TRUE(rig.engine->skipToNext());
+    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackPath == b; }));
+    ASSERT_TRUE(waitUntil([&] { return rig.engine->upcomingPaths() == std::vector<std::string>{c}; }));
+
+    rig.engine->stop();
+    fs::remove(a);
+    fs::remove(b);
+    fs::remove(c);
+}
+
+TEST(AudioEngineTransportTest, ATrackEnqueuedAfterTheLastOneWasProducedStillPlaysGaplessly) {
+    // A is short enough to be fully produced almost at once; B is enqueued
+    // while A is still being heard, after the engine has nothing left to decode.
+    const auto a = writeTone("lyric_tr_late_a.wav", 440.0, 4.0);
+    const auto b = writeTone("lyric_tr_late_b.wav", 880.0, 1.5);
+    Rig rig(kRealtimeDevice);
+    rig.engine->setCrossfadeDuration(0.25);
+    rig.engine->enqueue(a);
+    ASSERT_TRUE(rig.engine->start());
+    ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 400; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // let the producer finish A
+
+    rig.engine->enqueue(b);
+    EXPECT_TRUE(waitUntil([&] { return rig.engine->upcomingPaths() == std::vector<std::string>{b}; }));
+    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackPath == b; }));
+    EXPECT_EQ(rig.engine->snapshot().trackSerial, 2u);
+    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
+    EXPECT_NEAR(rig.engine->snapshot().positionSeconds, 1.5, 0.1);
+
+    rig.engine->stop();
+    fs::remove(a);
+    fs::remove(b);
+}
+
+TEST(AudioEngineTransportTest, PlayOrderReplacesEverythingIncludingTracksAlreadyMixedAhead) {
+    // A is playing; B and C are already mixed in behind it. "Play [X, A]" must
+    // drop B and C entirely (they are not duplicated or resurrected) and play
+    // exactly X then A.
+    const auto a = writeTone("lyric_tr_ord_a.wav", 440.0, 10.0);
+    const auto b = writeTone("lyric_tr_ord_b.wav", 660.0, 2.0);
+    const auto c = writeTone("lyric_tr_ord_c.wav", 770.0, 2.0);
+    const auto x = writeTone("lyric_tr_ord_x.wav", 880.0, 1.5);
+    Rig rig(kRealtimeDevice);
+    rig.engine->setCrossfadeDuration(1.0);
+    rig.engine->enqueue(a);
+    rig.engine->enqueue(b);
+    rig.engine->enqueue(c);
+    ASSERT_TRUE(rig.engine->start());
+    ASSERT_TRUE(waitUntil([&] { return rig.engine->upcomingPaths().size() == 2; }));
+
+    ASSERT_TRUE(rig.engine->playOrder({x, a}));
+    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackPath == x; }));
+    EXPECT_EQ(rig.engine->snapshot().trackSerial, 2u);
+    EXPECT_EQ(rig.engine->upcomingPaths(), std::vector<std::string>{a});
+
+    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackPath == a; }));
+    EXPECT_EQ(rig.engine->snapshot().trackSerial, 3u);
+    EXPECT_LT(rig.engine->snapshot().positionSeconds, 1.0);  // A restarted from its beginning
+    EXPECT_TRUE(rig.engine->upcomingPaths().empty());
+
+    rig.engine->stop();
+    for (const auto& f : {a, b, c, x}) {
+        fs::remove(f);
+    }
+}
+
+TEST(AudioEngineTransportTest, PlayOrderStartsTheEngineWhenIdleAndAnEmptyOrderStopsPlayback) {
+    const auto a = writeTone("lyric_tr_ord2_a.wav", 440.0, 1.0);
+    const auto b = writeTone("lyric_tr_ord2_b.wav", 880.0, 1.0);
+    Rig rig(kFastDevice);
+    rig.engine->setCrossfadeDuration(0.25);  // these clips are shorter than the 3 s default fade
+
+    ASSERT_TRUE(rig.engine->playOrder({a, b}));
+    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().trackPath == b; }));
+    ASSERT_TRUE(waitUntil([&] { return rig.engine->snapshot().state == State::Finished; }));
+
+    ASSERT_TRUE(rig.engine->playOrder({a}));  // after a finished run
+    ASSERT_TRUE(waitUntil([&] {
+        const auto snap = rig.engine->snapshot();
+        return snap.state == State::Finished && snap.trackPath == a;
+    }));
+
+    Rig slow(kRealtimeDevice);
+    const auto longTrack = writeTone("lyric_tr_ord2_long.wav", 440.0, 10.0);
+    ASSERT_TRUE(slow.engine->playOrder({longTrack}));
+    ASSERT_TRUE(waitUntil([&] { return slow.sink->recordedCount() > 400; }));
+    ASSERT_TRUE(slow.engine->playOrder({}));
+    ASSERT_TRUE(waitUntil([&] { return slow.engine->snapshot().state == State::Finished; }));
+
+    rig.engine->stop();
+    slow.engine->stop();
+    for (const auto& f : {a, b, longTrack}) {
+        fs::remove(f);
+    }
 }
 
 TEST(AudioEngineTransportTest, PlayNowStartsTheEngineWhenIdleAndWhenPreviousRunHasFinished) {

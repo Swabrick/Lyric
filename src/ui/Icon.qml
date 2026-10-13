@@ -9,6 +9,8 @@ Item {
     property color color: Theme.accent
     property real size: 22
     property real strokeWidth: 1.7
+    // Solid shapes (play, pause, ...) are filled with `color` instead of just outlined.
+    property bool filled: false
 
     implicitWidth: size
     implicitHeight: size
@@ -25,7 +27,7 @@ Item {
         ShapePath {
             strokeColor: root.color
             strokeWidth: root.strokeWidth
-            fillColor: "transparent"
+            fillColor: root.filled ? root.color : "transparent"
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
 

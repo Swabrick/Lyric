@@ -49,6 +49,26 @@ the UI must reproduce them closely rather than approximate them.
 8. **Glass/acrylic**: Windows DWM backdrop for the window, plus QML-side blur
    of artwork for in-app panels. Details are fixed when implemented.
 
+## Now Playing adapter layer (added with the Home screen)
+
+- `PlayerController` is the only object QML talks to for playback. It owns the
+  `AudioEngine` (injectable, so tests drive the production code with a fake
+  sound device), polls `snapshot()` at ~60 Hz on the GUI thread, and exposes
+  properties: transport state, tags, artwork, palette, tempo/key/energy, the
+  current lyric line.
+- Lists are real item models (`QueueModel`, `LyricsModel`) so delegates are
+  created lazily and a track change is one model reset.
+- Artwork is served by a `QQuickImageProvider` (`image://cover/<path>`) that
+  decodes, centre-crops and rounds on Qt's image thread; QML never decodes
+  covers itself, and the K-Means palette is computed once per track change.
+- "Up next" is `AudioEngine::upcomingPaths()`, which includes tracks already
+  mixed into the output ahead of the speakers (the engine runs seconds ahead
+  of what is audible). Click-a-queue-row, "previous" and "play these files"
+  are all one engine primitive, `playOrder()`.
+- Files whose names cannot be represented in the platform's narrow path
+  encoding are refused with a visible notice instead of failing silently
+  (see the open path-encoding item below).
+
 ## Consequences
 
 - The shell and every screen can be rendered offscreen and compared with the

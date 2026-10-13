@@ -1,0 +1,192 @@
+#pragma once
+
+#include <QColor>
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QTimer>
+#include <QUrl>
+#include <QVariantList>
+
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "LyricsModel.hpp"
+#include "QueueModel.hpp"
+
+#include "Lyric/core/AudioEngine.hpp"
+#include "Lyric/core/MediaMetadata.hpp"
+#include "Lyric/core/TrackAnalysisCache.hpp"
+
+namespace lyric::ui {
+
+/// The one object the QML screens talk to. It owns the playback engine and
+/// turns its state into properties, signals and models Qt Quick can bind to.
+///
+/// All of this runs on the GUI thread: a timer polls AudioEngine::snapshot()
+/// (~60 Hz) and updates the properties that changed. The engine's own threads
+/// are never touched from here except through its thread-safe methods.
+class PlayerController : public QObject {
+    Q_OBJECT
+
+    // ---- Transport ----
+    Q_PROPERTY(bool hasTrack READ hasTrack NOTIFY trackChanged)
+    Q_PROPERTY(bool playing READ playing NOTIFY stateChanged)
+    Q_PROPERTY(QString state READ state NOTIFY stateChanged)  // idle | playing | paused | finished
+    Q_PROPERTY(double position READ position NOTIFY positionChanged)  // seconds
+    Q_PROPERTY(double duration READ duration NOTIFY trackChanged)     // seconds, 0 if unknown
+    Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY volumeChanged)  // 0..1
+
+    // ---- The current track ----
+    Q_PROPERTY(QString title READ title NOTIFY trackChanged)
+    Q_PROPERTY(QString artist READ artist NOTIFY trackChanged)
+    Q_PROPERTY(QString album READ album NOTIFY trackChanged)
+    Q_PROPERTY(int year READ year NOTIFY trackChanged)
+    Q_PROPERTY(QUrl coverUrl READ coverUrl NOTIFY trackChanged)  // empty if the track has no artwork
+
+    // ---- Colours taken from the artwork (K-Means, largest swatch first) ----
+    Q_PROPERTY(bool hasPalette READ hasPalette NOTIFY paletteChanged)
+    Q_PROPERTY(QVariantList palette READ palette NOTIFY paletteChanged)
+    Q_PROPERTY(QColor accent READ accent NOTIFY paletteChanged)  // the most vivid swatch
+
+    // ---- Analysis shown in the "Now Playing" panel ----
+    Q_PROPERTY(QString analysisState READ analysisState NOTIFY analysisChanged)  // none | pending | ready | failed
+    Q_PROPERTY(int bpm READ bpm NOTIFY analysisChanged)            // 0 = no steady beat found
+    Q_PROPERTY(QString keyName READ keyName NOTIFY analysisChanged)  // "F# minor", empty if unknown
+    Q_PROPERTY(double energy READ energy NOTIFY analysisChanged)   // 0..10
+
+    // ---- Lyrics and queue ----
+    Q_PROPERTY(lyric::ui::LyricsModel* lyrics READ lyrics CONSTANT)
+    Q_PROPERTY(int lyricIndex READ lyricIndex NOTIFY lyricIndexChanged)  // -1 = none highlighted
+    Q_PROPERTY(lyric::ui::QueueModel* queue READ queue CONSTANT)
+
+    // ---- Something went wrong with the last request (empty when fine) ----
+    Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
+
+public:
+    /// `engine` is used as given (tests pass one wired to a fake sound device);
+    /// null makes a real one. It is prepared here for `sampleRate`/`channels`.
+    explicit PlayerController(std::unique_ptr<lyric::core::AudioEngine> engine = nullptr,
+                              double sampleRate = 48000.0, int channels = 2, QObject* parent = nullptr);
+    ~PlayerController() override;
+
+    bool hasTrack() const { return !currentPath_.empty(); }
+    bool playing() const { return state_ == QStringLiteral("playing"); }
+    QString state() const { return state_; }
+    double position() const { return position_; }
+    double duration() const { return duration_; }
+    double volume() const;
+    void setVolume(double volume);
+
+    QString title() const { return title_; }
+    QString artist() const { return artist_; }
+    QString album() const { return album_; }
+    int year() const { return year_; }
+    QUrl coverUrl() const { return coverUrl_; }
+
+    bool hasPalette() const { return !palette_.isEmpty(); }
+    QVariantList palette() const { return palette_; }
+    QColor accent() const { return accent_; }
+
+    QString analysisState() const { return analysisState_; }
+    int bpm() const { return bpm_; }
+    QString keyName() const { return keyName_; }
+    double energy() const { return energy_; }
+
+    LyricsModel* lyrics() const { return lyrics_; }
+    int lyricIndex() const { return lyricIndex_; }
+    QueueModel* queue() const { return queue_; }
+    QString notice() const { return notice_; }
+
+    /// Direct access for tests and for wiring other engine controls (EQ, ...).
+    lyric::core::AudioEngine& engine() { return *engine_; }
+
+public slots:
+    /// Plays these files (or every audio file inside these folders) now,
+    /// replacing whatever was playing and queued.
+    void playFiles(const QList<QUrl>& urls);
+    /// Adds files/folders to the end of the queue (starts playing if idle).
+    void enqueueFiles(const QList<QUrl>& urls);
+
+    void togglePlay();
+    void pause();
+    void resume();
+    void next();
+    void previous();  ///< restarts the track if it has played a while, otherwise goes back
+    void seek(double seconds);
+    /// Row 0 of the queue is the playing track; a later row plays that track now.
+    void playQueueRow(int row);
+    void clearNotice();
+
+    /// Runs one poll of the engine immediately (the timer does this ~60x/s).
+    void refresh();
+
+signals:
+    void trackChanged();
+    void stateChanged();
+    void positionChanged();
+    void volumeChanged();
+    void paletteChanged();
+    void analysisChanged();
+    void lyricIndexChanged();
+    void noticeChanged();
+
+private:
+    struct Meta {
+        QString title;
+        QString artist;
+        QString album;
+        int year = 0;
+        double durationSeconds = 0.0;
+    };
+
+    const Meta& metaFor(const std::string& path);
+    bool toEnginePaths(const QList<QUrl>& urls, std::vector<std::string>& out);
+    void onTrackChanged(const std::string& newPath);
+    void syncQueue(const std::vector<std::string>& upcoming);
+    void updatePalette(const QImage& cover);
+    void pollAnalysis();
+    void setState(const QString& state);
+    void setNotice(const QString& text);
+
+    std::unique_ptr<lyric::core::AudioEngine> engine_;
+    std::shared_ptr<lyric::core::TrackAnalysisCache> analysis_;
+    QTimer timer_;
+
+    // Current track.
+    std::string currentPath_;
+    std::uint64_t serial_ = 0;
+    QString state_ = QStringLiteral("idle");
+    double position_ = 0.0;
+    double duration_ = 0.0;
+    QString title_, artist_, album_;
+    int year_ = 0;
+    QUrl coverUrl_;
+    QVariantList palette_;
+    QColor accent_;
+
+    QString analysisState_ = QStringLiteral("none");
+    int bpm_ = 0;
+    QString keyName_;
+    double energy_ = 0.0;
+    int analysisTicks_ = 0;
+
+    LyricsModel* lyrics_ = nullptr;
+    int lyricIndex_ = -1;
+    QueueModel* queue_ = nullptr;
+    std::vector<std::string> shownUpcoming_;
+    std::string shownCurrent_;
+    bool queueShown_ = false;
+
+    // Where "previous" goes. suppressHistoryPush_ stops the track we just
+    // came back from being counted as a new step back.
+    std::vector<std::string> history_;
+    bool suppressHistoryPush_ = false;
+
+    std::unordered_map<std::string, Meta> metaCache_;
+    QString notice_;
+};
+
+} // namespace lyric::ui

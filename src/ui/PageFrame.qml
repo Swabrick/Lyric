@@ -34,7 +34,7 @@ Item {
                 text: root.title
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontTitle
+                font.pixelSize: Math.round(Theme.fontTitle)
                 font.weight: Font.Normal
             }
 

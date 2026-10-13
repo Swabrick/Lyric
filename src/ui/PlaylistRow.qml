@@ -59,7 +59,7 @@ Rectangle {
             elide: Text.ElideRight
             color: Theme.textPrimary
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 0.5
+            font.pixelSize: Math.round(Theme.fontSmall + 0.5)
             font.weight: Font.Medium
         }
         Text {
@@ -68,7 +68,7 @@ Rectangle {
             elide: Text.ElideRight
             color: Theme.textTertiary
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontCaption
+            font.pixelSize: Math.round(Theme.fontCaption)
         }
     }
 

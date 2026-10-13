@@ -82,4 +82,11 @@ target_compile_definitions(lyric_tests PRIVATE
 # Registers each TEST()/TEST_F() as its own CTest test, so `ctest` and
 # VS Code's Test Explorer both see them individually instead of as one
 # opaque "lyric_tests passed/failed" blob.
-gtest_discover_tests(lyric_tests)
+# PRE_TEST: the test list is read when ctest runs, not at the end of the build.
+# The default (run lyric_tests.exe after linking, 5 s limit) fails the BUILD if
+# the first launch of the freshly linked exe is slow - it loads the FFmpeg and
+# mpv DLLs, and a busy parallel build or a virus scanner can easily take >5 s.
+gtest_discover_tests(lyric_tests
+    DISCOVERY_MODE PRE_TEST
+    DISCOVERY_TIMEOUT 120
+)

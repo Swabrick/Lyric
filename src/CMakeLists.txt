@@ -23,6 +23,8 @@ target_link_libraries(lyric
         Qt6::Core
         Qt6::Gui
         Qt6::Quick
+        lyric_core
+        lyric_visual
 )
 
 # Where Qt's QML modules and plugins live, so main.cpp can find them even

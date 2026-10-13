@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace lyric::core {
@@ -53,8 +54,17 @@ public:
 
         out = buffer_[readIdx];
         readIndex_.store(advance(readIdx), std::memory_order_release);
+        // Only the (single) consumer writes this, so a plain load+store is enough.
+        poppedTotal_.store(poppedTotal_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
         return true;
     }
+
+    /// How many items have EVER been popped. Unlike size() this is one
+    /// atomic number that only ever increases, so another thread can read it
+    /// and get a consistent answer: "how much has the consumer taken so far".
+    /// (Working that out from "pushed minus size()" instead reads two values at
+    /// different instants and can briefly go backwards.)
+    std::uint64_t totalPopped() const { return poppedTotal_.load(std::memory_order_acquire); }
 
     /// Number of items currently available to pop. Exact when called from
     /// the consumer thread; may be slightly stale (but never unsafe) if
@@ -77,6 +87,7 @@ private:
 
     std::vector<T> buffer_;
     const std::size_t capacity_;
+    std::atomic<std::uint64_t> poppedTotal_{0};
 
     std::atomic<std::size_t> writeIndex_{0};
     std::atomic<std::size_t> readIndex_{0};

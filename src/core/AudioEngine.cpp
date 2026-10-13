@@ -218,6 +218,27 @@ bool AudioEngine::skipToNext() {
     return true;
 }
 
+bool AudioEngine::playOrder(const std::vector<std::string>& order) {
+    resume();
+    if (running_) {
+        {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            pendingOrder_ = order;
+        }
+        skipPending_ = true;
+        return true;
+    }
+    stop();  // joins a finished engine thread and closes the device
+    if (order.empty()) {
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        queue_.assign(order.begin(), order.end());
+    }
+    return start();
+}
+
 bool AudioEngine::playNow(const std::string& path) {
     resume();
     if (running_) {
@@ -241,21 +262,70 @@ std::vector<std::string> AudioEngine::queuedPaths() const {
     return {queue_.begin(), queue_.end()};
 }
 
+std::uint64_t AudioEngine::consumedFrames() const {
+    // The consumer's own running total, as ONE atomic read. (Not "pushed minus
+    // what is still buffered": that reads two counters at different instants,
+    // so while the engine is pushing it can briefly go backwards.)
+    return outputBuffer_.totalPopped() / static_cast<std::uint64_t>(std::max(1, channelCount_));
+}
+
+std::vector<std::string> AudioEngine::upcomingPaths() const {
+    std::vector<std::string> result;
+
+    const std::uint64_t consumed = consumedFrames();
+    {
+        // Markers after the audible one are tracks mixed in ahead of the speakers.
+        std::lock_guard<std::mutex> lock(markersMutex_);
+        std::size_t audibleIndex = markers_.size();
+        for (std::size_t i = 0; i < markers_.size(); ++i) {
+            if (markers_[i].outputFrame <= consumed) {
+                audibleIndex = i;
+            }
+        }
+        const std::uint64_t audibleSerial = audibleIndex < markers_.size() ? markers_[audibleIndex].serial : 0;
+        const std::size_t first = audibleIndex < markers_.size() ? audibleIndex + 1 : 0;
+        for (std::size_t i = first; i < markers_.size(); ++i) {
+            if (markers_[i].serial != audibleSerial) {
+                result.push_back(markers_[i].path);
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        // In flight = popped from the queue but not yet registered as a marker.
+        // (If it WAS just registered, the marker loop above already listed it.)
+        const bool alreadyListed = !result.empty() && result.back() == inFlightPath_;
+        if (inFlightPath_ && !alreadyListed) {
+            result.push_back(*inFlightPath_);
+        }
+        result.insert(result.end(), queue_.begin(), queue_.end());
+    }
+    return result;
+}
+
 void AudioEngine::addMarker(std::uint64_t outputFrame, const std::string& path, double sampleRate,
                             double durationSeconds, long trackFrameAtStart, bool newTrack) {
-    std::lock_guard<std::mutex> lock(markersMutex_);
-    TrackMarker marker;
-    marker.outputFrame = outputFrame;
-    marker.path = path;
-    marker.sampleRate = sampleRate;
-    marker.durationSeconds = durationSeconds;
-    marker.trackFrameAtStart = trackFrameAtStart;
-    if (newTrack || markers_.empty()) {
-        marker.serial = ++serialCounter_;
-    } else {
-        marker.serial = markers_.back().serial;  // a seek: same track, new position
+    {
+        std::lock_guard<std::mutex> lock(markersMutex_);
+        TrackMarker marker;
+        marker.outputFrame = outputFrame;
+        marker.path = path;
+        marker.sampleRate = sampleRate;
+        marker.durationSeconds = durationSeconds;
+        marker.trackFrameAtStart = trackFrameAtStart;
+        if (newTrack || markers_.empty()) {
+            marker.serial = ++serialCounter_;
+        } else {
+            marker.serial = markers_.back().serial;  // a seek: same track, new position
+        }
+        markers_.push_back(std::move(marker));
     }
-    markers_.push_back(std::move(marker));
+    // The track is now visible through its marker; it is no longer "in flight".
+    // (Separate lock, taken after releasing the first: the two are never nested.)
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (inFlightPath_ && *inFlightPath_ == path) {
+        inFlightPath_.reset();
+    }
 }
 
 TransportSnapshot AudioEngine::snapshot() const {
@@ -272,9 +342,7 @@ TransportSnapshot AudioEngine::snapshot() const {
             snap.durationSeconds = lastView_.durationSeconds;
             snap.positionSeconds = lastView_.positionSeconds;
         } else {
-            const std::uint64_t pushed = framesPushed_.load(std::memory_order_acquire);
-            const std::uint64_t buffered = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
-            const std::uint64_t consumed = pushed > buffered ? pushed - buffered : 0;
+            const std::uint64_t consumed = consumedFrames();
 
             // The audible marker is the last one that has started; anything
             // before it is history and can go.
@@ -313,9 +381,7 @@ TransportSnapshot AudioEngine::snapshot() const {
 }
 
 std::size_t AudioEngine::copyRecentAudio(float* mono, std::size_t frames) const {
-    const std::uint64_t pushed = framesPushed_.load(std::memory_order_acquire);
-    const std::uint64_t bufferedFrames = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
-    const std::uint64_t consumed = pushed > bufferedFrames ? pushed - bufferedFrames : 0;
+    const std::uint64_t consumed = consumedFrames();
 
     const std::size_t real = static_cast<std::size_t>(std::min<std::uint64_t>(frames, consumed));
     const std::size_t padding = frames - real;
@@ -380,6 +446,16 @@ void AudioEngine::runEngineThread() {
             if (applyTransportRequest(runAgain)) {
                 break;
             }
+            {
+                // Something was enqueued after the producer had finished: carry
+                // on with it right away. The previous track's tail is still in
+                // the output buffer, so this is simply gapless.
+                std::lock_guard<std::mutex> lock(queueMutex_);
+                if (!queue_.empty()) {
+                    runAgain = true;
+                    break;
+                }
+            }
             if (outputBuffer_.empty()) {
                 break;  // everything has been heard
             }
@@ -404,8 +480,7 @@ bool AudioEngine::applyTransportRequest(bool& runAgain) {
     // output buffer ahead of it. Those must not be lost: they go back in the
     // queue, because the buffer is about to be thrown away.
     const std::uint64_t pushed = framesPushed_.load(std::memory_order_acquire);
-    const std::uint64_t bufferedFrames = outputBuffer_.size() / static_cast<std::size_t>(std::max(1, channelCount_));
-    const std::uint64_t consumed = pushed > bufferedFrames ? pushed - bufferedFrames : 0;
+    const std::uint64_t consumed = consumedFrames();
 
     std::optional<TrackMarker> audible;
     std::vector<std::string> alreadyMixed;
@@ -470,6 +545,26 @@ bool AudioEngine::applyTransportRequest(bool& runAgain) {
     }
 
     std::lock_guard<std::mutex> lock(queueMutex_);
+
+    // A track that was popped from the queue but hadn't reached the output yet
+    // (still opening/analysing) belongs with the "already mixed" ones: the
+    // producer that held it has been stopped, so put it back in line.
+    if (inFlightPath_) {
+        const std::string last = !alreadyMixed.empty() ? alreadyMixed.back() : (audible ? audible->path : std::string());
+        if (*inFlightPath_ != last) {
+            alreadyMixed.push_back(*inFlightPath_);
+        }
+        inFlightPath_.reset();
+    }
+
+    if (skip && pendingOrder_) {
+        // playOrder(): the caller's list replaces everything, including what was mixed ahead.
+        queue_.assign(pendingOrder_->begin(), pendingOrder_->end());
+        pendingOrder_.reset();
+        playNowPath_.reset();
+        runAgain = !queue_.empty();
+        return true;
+    }
     if (skip) {
         // [playNow track], then what was already mixed in, then the rest of the queue.
         std::vector<std::string> front;
@@ -519,6 +614,7 @@ void AudioEngine::playQueue() {
         }
         std::string path = queue_.front();
         queue_.pop_front();
+        inFlightPath_ = path;  // not yet registered as a marker: keep it visible (see header)
         return path;
     };
     auto peekNextPath = [this]() -> std::optional<std::string> {

@@ -17,7 +17,15 @@ set(LYRIC_UI_QML
     Main.qml
     Theme.qml
     Icons.qml
+    Format.qml
     Icon.qml
+    TransportButton.qml
+    SeekBar.qml
+    VolumeSlider.qml
+    LyricsView.qml
+    NowPlayingCard.qml
+    InfoPanel.qml
+    QueuePanel.qml
     Panel.qml
     SidePanel.qml
     Chip.qml
@@ -59,9 +67,23 @@ foreach(_f IN LISTS LYRIC_UI_RESOURCES)
 endforeach()
 
 # Theme and Icons are singletons: one shared instance, used as `Theme.accent`.
-set_source_files_properties("${LYRIC_UI_DIR}/Theme.qml" "${LYRIC_UI_DIR}/Icons.qml"
+set_source_files_properties("${LYRIC_UI_DIR}/Theme.qml" "${LYRIC_UI_DIR}/Icons.qml" "${LYRIC_UI_DIR}/Format.qml"
     PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
+
+# The Qt <-> engine adapters. Everything in here may use Qt; the engine
+# libraries it links against may not.
+target_sources(lyric PRIVATE
+    "${LYRIC_UI_DIR}/PlayerController.hpp"
+    "${LYRIC_UI_DIR}/PlayerController.cpp"
+    "${LYRIC_UI_DIR}/QueueModel.hpp"
+    "${LYRIC_UI_DIR}/QueueModel.cpp"
+    "${LYRIC_UI_DIR}/LyricsModel.hpp"
+    "${LYRIC_UI_DIR}/LyricsModel.cpp"
+    "${LYRIC_UI_DIR}/CoverImageProvider.hpp"
+    "${LYRIC_UI_DIR}/CoverImageProvider.cpp"
+)
+target_include_directories(lyric PRIVATE "${LYRIC_UI_DIR}")
 
 qt_add_qml_module(lyric
     URI Lyric.UI

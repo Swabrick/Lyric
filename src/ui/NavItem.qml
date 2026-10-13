@@ -43,7 +43,7 @@ Rectangle {
         text: root.text
         color: Theme.textPrimary
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontBody - 0.5
+        font.pixelSize: Math.round(Theme.fontBody - 0.5)
         font.weight: Font.Medium
     }
 

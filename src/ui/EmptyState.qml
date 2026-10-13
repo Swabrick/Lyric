@@ -22,7 +22,7 @@ Column {
         text: root.title
         color: Theme.textPrimary
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontBody + 1
+        font.pixelSize: Math.round(Theme.fontBody + 1)
         font.weight: Font.Medium
     }
     Text {
@@ -33,6 +33,6 @@ Column {
         wrapMode: Text.WordWrap
         color: Theme.textTertiary
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSmall
+        font.pixelSize: Math.round(Theme.fontSmall)
     }
 }

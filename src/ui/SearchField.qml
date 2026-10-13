@@ -5,6 +5,7 @@ Rectangle {
     id: root
 
     property alias text: input.text
+    readonly property bool inputFocused: input.activeFocus
     property string placeholder: qsTr("Search songs, artists, albums...")
     signal accepted()
     signal cleared()
@@ -35,7 +36,7 @@ Rectangle {
         selectionColor: Theme.accent
         selectedTextColor: Theme.accentText
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSmall + 0.5
+        font.pixelSize: Math.round(Theme.fontSmall + 0.5)
         onAccepted: root.accepted()
 
         Text {

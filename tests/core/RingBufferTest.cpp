@@ -1,3 +1,4 @@
+#include <cstdint>
 #include "Lyric/core/RingBuffer.hpp"
 #include <gtest/gtest.h>
 
@@ -66,4 +67,24 @@ TEST(RingBufferTest, WrapsAroundCorrectly) {
     ASSERT_TRUE(rb.pop(out));
     EXPECT_EQ(out, 4);
     EXPECT_TRUE(rb.empty());
+}
+
+TEST(RingBufferTest, TotalPoppedCountsEverySuccessfulPopAndNeverGoesBack) {
+    lyric::core::RingBuffer<int> buffer(4);  // 3 usable slots, so it wraps quickly
+    EXPECT_EQ(buffer.totalPopped(), 0u);
+
+    int out = 0;
+    EXPECT_FALSE(buffer.pop(out));  // an empty pop is not counted
+    EXPECT_EQ(buffer.totalPopped(), 0u);
+
+    std::uint64_t last = 0;
+    for (int round = 0; round < 10; ++round) {
+        ASSERT_TRUE(buffer.push(round));
+        ASSERT_TRUE(buffer.push(round + 100));
+        ASSERT_TRUE(buffer.pop(out));
+        ASSERT_TRUE(buffer.pop(out));
+        EXPECT_GT(buffer.totalPopped(), last);
+        last = buffer.totalPopped();
+    }
+    EXPECT_EQ(buffer.totalPopped(), 20u);  // 10 rounds x 2 pops, across several wraps of the ring
 }

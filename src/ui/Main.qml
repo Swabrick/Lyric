@@ -20,6 +20,7 @@ Window {
     property string pageBeforeNowPlaying: "library"
 
     // Data and identity that the application supplies.
+    property var player: null          // PlayerController (C++)
     property var playlists: null
     property string profileName: ""
     property url profilePicture: ""
@@ -45,6 +46,15 @@ Window {
     Shortcut { sequence: "Escape"; enabled: window.onNowPlaying; onActivated: window.closeNowPlaying() }
     Shortcut { sequence: "Ctrl+F"; onActivated: { window.navigate("search"); topBar.focusSearch() } }
 
+    // Playback keys (when the search box isn't being typed in).
+    Shortcut { sequence: "Space"; enabled: !topBar.searchFocused && window.player !== null; onActivated: window.player.togglePlay() }
+    Shortcut { sequence: "Left"; enabled: !topBar.searchFocused && window.player !== null; onActivated: window.player.seek(Math.max(0, window.player.position - 5)) }
+    Shortcut { sequence: "Right"; enabled: !topBar.searchFocused && window.player !== null; onActivated: window.player.seek(window.player.position + 5) }
+    Shortcut { sequence: "Ctrl+Left"; enabled: window.player !== null; onActivated: window.player.previous() }
+    Shortcut { sequence: "Ctrl+Right"; enabled: window.player !== null; onActivated: window.player.next() }
+    Shortcut { sequence: "Up"; enabled: !topBar.searchFocused && window.player !== null; onActivated: window.player.volume = Math.min(1, window.player.volume + 0.05) }
+    Shortcut { sequence: "Down"; enabled: !topBar.searchFocused && window.player !== null; onActivated: window.player.volume = Math.max(0, window.player.volume - 0.05) }
+
     Sidebar {
         id: sidebar
         x: 0
@@ -64,6 +74,7 @@ Window {
         y: 0
         width: parent.width - Theme.sidebarWidth - Theme.windowMarginRight
         mode: window.onNowPlaying ? "nowPlaying" : "search"
+        searchMaxWidth: window.page === "home" ? 345 : 480
         profileName: window.profileName
         profilePicture: window.profilePicture
         onBackClicked: window.closeNowPlaying()
@@ -89,11 +100,40 @@ Window {
             Behavior on opacity { NumberAnimation { duration: Theme.pageFadeMs } }
         }
 
-        PageSlot { name: "home"; HomePage { anchors.fill: parent } }
+        PageSlot { name: "home"; HomePage { anchors.fill: parent; player: window.player } }
         PageSlot { name: "search"; SearchPage { anchors.fill: parent; query: topBar.searchText } }
         PageSlot { name: "library"; LibraryPage { objectName: "libraryPage"; anchors.fill: parent } }
         PageSlot { name: "playlists"; PlaylistsPage { anchors.fill: parent } }
         PageSlot { name: "settings"; SettingsPage { anchors.fill: parent } }
         PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent } }
+    }
+
+    // Drop songs or folders anywhere on the window to play them.
+    DropArea {
+        id: dropArea
+        anchors.fill: parent
+        onDropped: (drop) => {
+            if (drop.hasUrls && window.player) {
+                window.player.playFiles(drop.urls)
+                drop.accept()
+            }
+        }
+    }
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: 6
+        visible: dropArea.containsDrag
+        color: Qt.rgba(1, 1, 1, 0.03)
+        radius: Theme.panelRadius
+        border.width: 2
+        border.color: Theme.accent
+        Text {
+            anchors.centerIn: parent
+            text: qsTr("Drop to play")
+            color: Theme.accent
+            font.family: Theme.fontFamily
+            font.pixelSize: 20
+            font.weight: Font.Medium
+        }
     }
 }

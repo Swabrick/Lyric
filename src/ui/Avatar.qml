@@ -33,7 +33,7 @@ Rectangle {
         text: root.name.charAt(0).toUpperCase()
         color: Theme.accentBright
         font.family: Theme.fontFamily
-        font.pixelSize: root.size * 0.45
+        font.pixelSize: Math.round(root.size * 0.45)
         font.weight: Font.Medium
     }
 

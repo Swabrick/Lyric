@@ -56,7 +56,7 @@ Rectangle {
             text: qsTr("Your Playlists")
             color: Theme.textPrimary
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 1
+            font.pixelSize: Math.round(Theme.fontSmall + 1)
             font.weight: Font.Medium
         }
 

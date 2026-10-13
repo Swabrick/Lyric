@@ -9,7 +9,9 @@ Item {
     // "search": the normal bar.  "nowPlaying": back button + title.
     property string mode: "search"
     property string title: qsTr("Now Playing")
+    property real searchMaxWidth: 480
     property alias searchText: search.text
+    readonly property bool searchFocused: search.inputFocused
     property string profileName: ""
     property url profilePicture: ""
 
@@ -27,7 +29,7 @@ Item {
         visible: root.mode === "search"
         x: 0
         y: 13
-        width: Math.min(480, root.width * 0.5)
+        width: Math.min(root.searchMaxWidth, root.width * 0.5)
     }
 
     Row {
@@ -53,7 +55,7 @@ Item {
             text: root.title
             color: Theme.textSecondary
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 0.5
+            font.pixelSize: Math.round(Theme.fontSmall + 0.5)
         }
     }
 

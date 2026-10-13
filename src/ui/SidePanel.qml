@@ -18,7 +18,7 @@ Panel {
         text: root.title
         color: Theme.textPrimary
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSection - 1
+        font.pixelSize: Math.round(Theme.fontSection - 1)
         font.weight: Font.Medium
     }
 
@@ -33,7 +33,7 @@ Panel {
             text: root.actionText
             color: Theme.textSecondary
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall
+            font.pixelSize: Math.round(Theme.fontSmall)
             anchors.verticalCenter: parent.verticalCenter
         }
         Icon { name: "arrowRight"; size: 13; color: Theme.textSecondary; anchors.verticalCenter: parent.verticalCenter }

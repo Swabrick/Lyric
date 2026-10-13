@@ -21,7 +21,7 @@ Rectangle {
         text: root.text
         color: root.selected ? Theme.accentText : Theme.textPrimary
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSmall
+        font.pixelSize: Math.round(Theme.fontSmall)
         font.weight: Font.Medium
     }
 

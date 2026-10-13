@@ -1,22 +1,70 @@
 import QtQuick
 import Lyric.UI
 
-PageFrame {
-    title: qsTr("Home")
+// Home: what is playing - the big card on the left, tempo/key/energy and the
+// queue on the right. With nothing playing it explains how to start.
+Item {
+    id: root
 
-    EmptyState {
-        anchors.centerIn: parent
-        icon: "home"
-        title: qsTr("Nothing playing")
-        message: qsTr("Pick something from your library and it will show up here, with its artwork and lyrics.")
-    }
+    property var player
+    readonly property bool hasTrack: player ? player.hasTrack : false
 
-    sidePanels: [
-        SidePanel {
-            width: Theme.sidePanelWidth
-            height: 220
-            title: qsTr("Queue")
-            EmptyState { anchors.centerIn: parent; icon: "playlists"; title: qsTr("Queue is empty") }
+    Row {
+        anchors.fill: parent
+        spacing: Theme.gutter
+
+        Panel {
+            width: parent.width - Theme.sidePanelWidth - Theme.gutter
+            height: parent.height
+            clip: true
+
+            NowPlayingCard {
+                anchors.fill: parent
+                visible: root.hasTrack
+                player: root.player
+            }
+
+            Column {
+                visible: !root.hasTrack
+                anchors.centerIn: parent
+                spacing: 18
+
+                EmptyState {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    icon: "home"
+                    title: qsTr("Nothing playing")
+                    message: qsTr("Drop songs or a folder here to play them. Your library will fill in once you add a music folder.")
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: root.player && root.player.notice.length > 0
+                    width: 360
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: root.player ? root.player.notice : ""
+                    color: Theme.accentBright
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Math.round(Theme.fontSmall)
+                }
+            }
         }
-    ]
+
+        Column {
+            width: Theme.sidePanelWidth
+            height: parent.height
+            spacing: 12
+
+            InfoPanel {
+                id: info
+                width: parent.width
+                height: 150
+                player: root.player
+            }
+            QueuePanel {
+                width: parent.width
+                height: parent.height - info.height - 12
+                player: root.player
+            }
+        }
+    }
 }

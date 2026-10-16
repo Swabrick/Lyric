@@ -16,6 +16,9 @@ add_library(lyric_core STATIC
     KeyAnalyzer.cpp
     Energy.cpp
     Lyrics.cpp
+    LibraryDatabase.cpp
+    LibraryScanner.cpp
+    TextFold.cpp
     MediaMetadata.cpp
     TrackAnalyzer.cpp
     TrackAnalysisCache.cpp

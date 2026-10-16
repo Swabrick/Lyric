@@ -7,6 +7,7 @@ Rectangle {
     property string title: ""
     property string subtitle: ""
     property url cover: ""
+    property string icon: "note"
     signal clicked()
 
     height: 54
@@ -24,8 +25,8 @@ Rectangle {
         radius: Theme.thumbRadius
         clip: true
         gradient: Gradient {
-            GradientStop { position: 0; color: "#3A2F2B" }
-            GradientStop { position: 1; color: "#1B1718" }
+            GradientStop { position: 0; color: root.icon === "heart" ? "#D7CDC6" : "#3A2F2B" }
+            GradientStop { position: 1; color: root.icon === "heart" ? "#8F857F" : "#1B1718" }
         }
 
         Image {
@@ -37,10 +38,11 @@ Rectangle {
         }
         Icon {
             anchors.centerIn: parent
-            name: "note"
-            size: 16
-            color: Theme.accent
-            opacity: 0.55
+            name: root.icon
+            filled: root.icon === "heart"
+            size: root.icon === "heart" ? 18 : 16
+            color: root.icon === "heart" ? "#5A504A" : Theme.accent
+            opacity: root.icon === "heart" ? 0.9 : 0.55
             visible: root.cover == ""
         }
     }

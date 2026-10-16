@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Shapes
+import QtQuick.Window
 
 // The big "now playing" card of the Home screen: artwork, title and artist,
 // transport controls, progress, synced lyrics, volume - on a soft glow tinted
@@ -11,6 +12,7 @@ Item {
     id: root
 
     property var player
+    property var library
     readonly property real u: Math.max(1, Math.min(width / 685, height / 616, 1.45))
 
     // ---- Colours: from the artwork if it has any, otherwise the warm default ----
@@ -169,14 +171,16 @@ Item {
         width: 290 * root.u
         height: 64 * root.u
 
-        // Not wired yet (they need the library): drawn as in the design, shown dimmed.
         TransportButton {
             x: 11 * root.u - width / 2
             anchors.verticalCenter: parent.verticalCenter
             size: 40 * root.u
             iconSize: 22 * root.u
             icon: "heart"
-            enabled: false
+            active: root.library ? root.library.currentLiked : false
+            filledIcon: active
+            enabled: root.library && root.player ? root.player.hasTrack : false
+            onClicked: root.library.toggleLikeCurrent()
         }
         TransportButton {
             x: 67 * root.u - width / 2
@@ -216,7 +220,11 @@ Item {
             iconSize: 22 * root.u
             icon: "more"
             filledIcon: true
-            enabled: false
+            enabled: root.player ? root.player.hasTrack : false
+            onClicked: {
+                const p = controls.mapToItem(null, 267 * root.u, 64 * root.u)
+                App.openTrackMenu(root.player.currentPath, p.x - 160, p.y)
+            }
         }
     }
 

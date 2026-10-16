@@ -22,7 +22,7 @@ QString CoverImageProvider::urlForPath(const QString& filePath, int roundPercent
 }
 
 QImage CoverImageProvider::loadCover(const QString& filePath) {
-    const auto art = lyric::core::readCoverArt(filePath.toLocal8Bit().toStdString());
+    const auto art = lyric::core::readCoverArt(filePath.toUtf8().toStdString());
     if (!art || art->bytes.empty()) {
         return {};
     }

@@ -21,6 +21,7 @@ Window {
 
     // Data and identity that the application supplies.
     property var player: null          // PlayerController (C++)
+    property var library: null         // LibraryController (C++)
     property var playlists: null
     property string profileName: ""
     property url profilePicture: ""
@@ -35,6 +36,47 @@ Window {
         page = target
     }
 
+    // ---- Things any screen can ask the window to do ----
+    property string pendingPlaylistPath: ""
+
+    Component.onCompleted: App.host = window
+
+    function openPlaylist(id) {
+        if (!library) return
+        library.openPlaylist(id)
+        navigate("playlists")
+    }
+
+    function newPlaylist(pathToAdd) {
+        pendingPlaylistPath = pathToAdd || ""
+        namePrompt.ask(qsTr("New playlist"), "")
+    }
+
+    function addMusicFolder() {
+        pickerLoader.active = true
+        if (pickerLoader.status === Loader.Ready)
+            pickerLoader.item.open()
+    }
+
+    // The song menu (right-click, "..." on a row, or the "..." on the player).
+    function openTrackMenu(path, x, y) {
+        if (!library || !path) return
+        const items = [
+            { text: qsTr("Play"), icon: "play", run: () => library.playPath(path) },
+            { text: qsTr("Add to queue"), icon: "queue", run: () => library.enqueuePath(path) },
+            { text: library.isLiked(path) ? qsTr("Remove from Liked Songs") : qsTr("Add to Liked Songs"),
+              icon: "heart", run: () => library.toggleLike(path) },
+            { text: qsTr("Add to playlist"), header: true }
+        ]
+        for (let i = 0; i < library.playlists.count; ++i) {
+            const p = library.playlists.get(i)
+            if (p.id > 0)
+                items.push({ text: p.title, icon: "note", run: ((id) => () => library.addToPlaylist(id, path))(p.id) })
+        }
+        items.push({ text: qsTr("New playlist..."), icon: "plus", run: () => newPlaylist(path) })
+        contextMenu.openAt(x, y, items)
+    }
+
     function closeNowPlaying() {
         if (onNowPlaying)
             page = pageBeforeNowPlaying
@@ -44,6 +86,7 @@ Window {
     // F2 opens / closes the Now Playing screen. Escape also closes it.
     Shortcut { sequence: "F2"; onActivated: window.onNowPlaying ? window.closeNowPlaying() : window.navigate("nowplaying") }
     Shortcut { sequence: "Escape"; enabled: window.onNowPlaying; onActivated: window.closeNowPlaying() }
+    Shortcut { sequence: "Ctrl+O"; onActivated: window.addMusicFolder() }
     Shortcut { sequence: "Ctrl+F"; onActivated: { window.navigate("search"); topBar.focusSearch() } }
 
     // Playback keys (when the search box isn't being typed in).
@@ -63,8 +106,10 @@ Window {
         height: parent.height
         currentPage: window.onNowPlaying ? window.pageBeforeNowPlaying : window.page
         showPlaylists: !window.onNowPlaying
-        playlists: window.playlists
+        playlists: window.library ? window.library.playlists : window.playlists
         onNavigate: (target) => window.navigate(target)
+        onPlaylistClicked: (index) => window.openPlaylist(window.library.playlists.get(index).id)
+        onAddPlaylistClicked: window.newPlaylist("")
     }
 
     TopBar {
@@ -78,10 +123,19 @@ Window {
         profileName: window.profileName
         profilePicture: window.profilePicture
         onBackClicked: window.closeNowPlaying()
+        onSearchAccepted: if (window.library) window.library.commitSearch(searchText)
         onSearchTextChanged: {
             if (searchText.length > 0 && window.page !== "search" && !window.onNowPlaying)
                 window.navigate("search")
+            searchDebounce.restart()
         }
+    }
+
+    // Search as you type, a moment after the last key.
+    Timer {
+        id: searchDebounce
+        interval: 120
+        onTriggered: if (window.library) window.library.search(topBar.searchText)
     }
 
     Item {
@@ -100,12 +154,59 @@ Window {
             Behavior on opacity { NumberAnimation { duration: Theme.pageFadeMs } }
         }
 
-        PageSlot { name: "home"; HomePage { anchors.fill: parent; player: window.player } }
-        PageSlot { name: "search"; SearchPage { anchors.fill: parent; query: topBar.searchText } }
-        PageSlot { name: "library"; LibraryPage { objectName: "libraryPage"; anchors.fill: parent } }
-        PageSlot { name: "playlists"; PlaylistsPage { anchors.fill: parent } }
-        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent } }
+        PageSlot { name: "home"; HomePage { anchors.fill: parent; player: window.player; library: window.library } }
+        PageSlot {
+            name: "search"
+            SearchPage {
+                anchors.fill: parent
+                library: window.library
+                player: window.player
+                query: topBar.searchText
+                onSearchRequested: (text) => topBar.searchText = text
+            }
+        }
+        PageSlot { name: "library"; LibraryPage { objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player } }
+        PageSlot { name: "playlists"; PlaylistsPage { anchors.fill: parent; library: window.library; player: window.player } }
+        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player } }
         PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent } }
+    }
+
+    // ---- Folder dialog, loaded on demand so a missing Qt module can't stop the app ----
+    Loader {
+        id: pickerLoader
+        active: false
+        source: "FolderPicker.qml"
+        onLoaded: item.open()
+        onStatusChanged: {
+            if (status === Loader.Error)
+                toast.show(qsTr("The folder dialog is not available. Start Lyric with:  lyric.exe --add \"D:\\Music\""))
+        }
+    }
+    Connections {
+        target: pickerLoader.item
+        ignoreUnknownSignals: true
+        function onChosen(folder) { if (window.library) window.library.addFolder(folder) }
+    }
+
+    ContextMenu { id: contextMenu }
+    NamePrompt {
+        id: namePrompt
+        onAccepted: (text) => {
+            if (!window.library) return
+            const id = window.library.createPlaylist(text)
+            if (window.pendingPlaylistPath.length > 0) {
+                window.library.addToPlaylist(id, window.pendingPlaylistPath)
+                window.pendingPlaylistPath = ""
+            } else {
+                window.openPlaylist(id)
+            }
+        }
+    }
+    Toast { id: toast }
+    Connections {
+        target: window.library
+        ignoreUnknownSignals: true
+        function onMessage(text) { toast.show(text) }
     }
 
     // Drop songs or folders anywhere on the window to play them.

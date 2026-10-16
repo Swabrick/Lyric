@@ -18,6 +18,7 @@ set(LYRIC_UI_QML
     Theme.qml
     Icons.qml
     Format.qml
+    App.qml
     Icon.qml
     TransportButton.qml
     SeekBar.qml
@@ -36,6 +37,18 @@ set(LYRIC_UI_QML
     Avatar.qml
     TopBar.qml
     EmptyState.qml
+    Cover.qml
+    PillButton.qml
+    TrackRow.qml
+    CompactTrackRow.qml
+    MediaCard.qml
+    ArtistBubble.qml
+    WideCard.qml
+    ContextMenu.qml
+    NamePrompt.qml
+    Toast.qml
+    FolderPicker.qml
+    DetailView.qml
     PageFrame.qml
     pages/HomePage.qml
     pages/SearchPage.qml
@@ -67,7 +80,7 @@ foreach(_f IN LISTS LYRIC_UI_RESOURCES)
 endforeach()
 
 # Theme and Icons are singletons: one shared instance, used as `Theme.accent`.
-set_source_files_properties("${LYRIC_UI_DIR}/Theme.qml" "${LYRIC_UI_DIR}/Icons.qml" "${LYRIC_UI_DIR}/Format.qml"
+set_source_files_properties("${LYRIC_UI_DIR}/Theme.qml" "${LYRIC_UI_DIR}/Icons.qml" "${LYRIC_UI_DIR}/Format.qml" "${LYRIC_UI_DIR}/App.qml"
     PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
@@ -82,6 +95,10 @@ target_sources(lyric PRIVATE
     "${LYRIC_UI_DIR}/LyricsModel.cpp"
     "${LYRIC_UI_DIR}/CoverImageProvider.hpp"
     "${LYRIC_UI_DIR}/CoverImageProvider.cpp"
+    "${LYRIC_UI_DIR}/RecordListModel.hpp"
+    "${LYRIC_UI_DIR}/RecordListModel.cpp"
+    "${LYRIC_UI_DIR}/LibraryController.hpp"
+    "${LYRIC_UI_DIR}/LibraryController.cpp"
 )
 target_include_directories(lyric PRIVATE "${LYRIC_UI_DIR}")
 

@@ -91,6 +91,7 @@ Rectangle {
                 title: model.title
                 subtitle: model.subtitle
                 cover: model.cover
+                icon: model.icon
                 onClicked: root.playlistClicked(index)
             }
         }

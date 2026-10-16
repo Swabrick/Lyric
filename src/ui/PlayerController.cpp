@@ -5,7 +5,9 @@
 #include "QueueModel.hpp"
 
 #include "Lyric/core/KeyAnalyzer.hpp"
+#include "Lyric/core/LibraryScanner.hpp"
 #include "Lyric/core/Lyrics.hpp"
+#include "Lyric/core/PathUtil.hpp"
 #include "Lyric/visual/KMeans.hpp"
 
 #include <QDirIterator>
@@ -29,18 +31,18 @@ constexpr int kAnalysisPollEveryTicks = 15;  // ~4 times a second while waiting
 constexpr double kRestartThresholdSeconds = 3.0;
 constexpr std::size_t kMaxHistory = 500;
 
+// Engine paths are UTF-8 on every platform (PathUtil.hpp).
 QString fromEngine(const std::string& path) {
-    return QString::fromLocal8Bit(path.c_str());
+    return QString::fromUtf8(path.c_str(), static_cast<qsizetype>(path.size()));
+}
+
+std::string toEngine(const QString& path) {
+    const QByteArray utf8 = path.toUtf8();
+    return std::string(utf8.constData(), static_cast<std::size_t>(utf8.size()));
 }
 
 bool isAudioFile(const QString& path) {
-    static const QSet<QString> kExtensions = {
-        QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("wav"), QStringLiteral("ogg"),
-        QStringLiteral("opus"), QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("wma"),
-        QStringLiteral("aiff"), QStringLiteral("aif"), QStringLiteral("ape"), QStringLiteral("alac"),
-        QStringLiteral("mka"), QStringLiteral("wv"),
-    };
-    return kExtensions.contains(QFileInfo(path).suffix().toLower());
+    return lyric::core::hasAudioExtension(lyric::core::pathFromUtf8(toEngine(path)));
 }
 
 } // namespace
@@ -104,22 +106,11 @@ bool PlayerController::toEnginePaths(const QList<QUrl>& urls, std::vector<std::s
         }
     }
 
-    // The engine takes paths in the platform's narrow encoding. A name with
-    // characters outside it would be silently mangled, so refuse those files
-    // visibly rather than fail to open them with no explanation.
-    int skipped = 0;
     for (const QString& file : files) {
-        const QByteArray encoded = file.toLocal8Bit();
-        if (QString::fromLocal8Bit(encoded) != file) {
-            ++skipped;
-            continue;
-        }
-        out.emplace_back(encoded.constData(), static_cast<std::size_t>(encoded.size()));
+        out.push_back(toEngine(file));
     }
 
-    if (skipped > 0) {
-        setNotice(tr("%n file(s) skipped: the name has characters this version can't open yet.", nullptr, skipped));
-    } else if (out.empty() && !urls.isEmpty()) {
+    if (out.empty() && !urls.isEmpty()) {
         setNotice(tr("No playable audio files found."));
     } else {
         setNotice({});
@@ -150,6 +141,38 @@ void PlayerController::enqueueFiles(const QList<QUrl>& urls) {
     for (const std::string& path : paths) {
         engine_->enqueue(path);
     }
+}
+
+void PlayerController::playPaths(const QStringList& paths) {
+    std::vector<std::string> order;
+    order.reserve(static_cast<std::size_t>(paths.size()));
+    for (const QString& p : paths) {
+        order.push_back(toEngine(p));
+    }
+    if (order.empty()) {
+        return;
+    }
+    history_.clear();
+    suppressHistoryPush_ = false;
+    setNotice({});
+    engine_->playOrder(order);
+}
+
+void PlayerController::enqueuePaths(const QStringList& paths) {
+    if (paths.isEmpty()) {
+        return;
+    }
+    if (!engine_->isRunning()) {
+        playPaths(paths);
+        return;
+    }
+    for (const QString& p : paths) {
+        engine_->enqueue(toEngine(p));
+    }
+}
+
+QString PlayerController::currentPath() const {
+    return fromEngine(currentPath_);
 }
 
 void PlayerController::togglePlay() {
@@ -329,6 +352,8 @@ void PlayerController::onTrackChanged(const std::string& newPath) {
     } else {
         lyrics_->clear();
     }
+
+    emit trackStarted(qpath);
 
     // Tempo / key / energy are worked out in the background.
     bpm_ = 0;

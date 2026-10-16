@@ -6,14 +6,23 @@ Panel {
 
     property string title: ""
     property string actionText: ""
+    property string icon: ""
     signal actionClicked()
 
     default property alias content: body.data
 
     fill: Theme.sidePanelBg
 
-    Text {
+    Icon {
+        visible: root.icon.length > 0
         x: 16
+        y: 20 + 1
+        name: root.icon
+        size: 17
+        color: Theme.textPrimary
+    }
+    Text {
+        x: root.icon.length > 0 ? 40 : 16
         y: 20
         text: root.title
         color: Theme.textPrimary

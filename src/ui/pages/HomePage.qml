@@ -7,6 +7,7 @@ Item {
     id: root
 
     property var player
+    property var library
     readonly property bool hasTrack: player ? player.hasTrack : false
 
     Row {
@@ -22,6 +23,7 @@ Item {
                 anchors.fill: parent
                 visible: root.hasTrack
                 player: root.player
+                library: root.library
             }
 
             Column {

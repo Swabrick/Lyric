@@ -1,6 +1,7 @@
 #include "Lyric/core/MediaMetadata.hpp"
 
 #include "Lyric/core/InputStreams.hpp"
+#include "Lyric/core/PathUtil.hpp"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -67,7 +68,7 @@ struct OpenedMedia {
     }
 
     bool open(const std::string& path) {
-        input = FileInputStream::open(path);
+        input = FileInputStream::open(pathFromUtf8(path));
         if (!input) {
             return false;
         }
@@ -167,7 +168,7 @@ std::optional<CoverArt> findFolderArt(const std::string& audioPath) {
         {".jpg", "image/jpeg"}, {".jpeg", "image/jpeg"}, {".png", "image/png"}, {".webp", "image/webp"}};
 
     std::error_code ec;
-    const fs::path folder = fs::path(audioPath).parent_path();
+    const fs::path folder = pathFromUtf8(audioPath).parent_path();
     fs::directory_iterator it(folder.empty() ? fs::path(".") : folder, ec);
     if (ec) {
         return std::nullopt;
@@ -237,7 +238,7 @@ std::optional<TrackMetadata> readMetadata(const std::string& path) {
     TrackMetadata meta;
     meta.title = findTag(format, {"title"});
     if (meta.title.empty()) {
-        meta.title = std::filesystem::path(path).stem().string();
+        meta.title = pathToUtf8(pathFromUtf8(path).stem());
     }
     meta.artist = findTag(format, {"artist"});
     meta.album = findTag(format, {"album"});

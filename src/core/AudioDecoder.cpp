@@ -1,6 +1,7 @@
 #include "Lyric/core/AudioDecoder.hpp"
 
 #include "Lyric/core/InputStreams.hpp"
+#include "Lyric/core/PathUtil.hpp"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -84,7 +85,7 @@ bool AudioDecoder::decode(const std::string& path,
                            const SampleCallback& onSamples,
                            const std::function<bool()>& shouldContinue,
                            double startSeconds) {
-    auto stream = FileInputStream::open(path);
+    auto stream = FileInputStream::open(pathFromUtf8(path));
     if (!stream) {
         std::cerr << "AudioDecoder: could not open '" << path << "'\n";
         return false;

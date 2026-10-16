@@ -16,6 +16,7 @@ Item {
     property url profilePicture: ""
 
     signal backClicked()
+    signal searchAccepted()
     signal settingsClicked()
     signal profileClicked()
 
@@ -30,6 +31,7 @@ Item {
         x: 0
         y: 13
         width: Math.min(root.searchMaxWidth, root.width * 0.5)
+        onAccepted: root.searchAccepted()
     }
 
     Row {

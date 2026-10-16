@@ -40,6 +40,7 @@ class PlayerController : public QObject {
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY volumeChanged)  // 0..1
 
     // ---- The current track ----
+    Q_PROPERTY(QString currentPath READ currentPath NOTIFY trackChanged)  // UTF-8 path of the playing file
     Q_PROPERTY(QString title READ title NOTIFY trackChanged)
     Q_PROPERTY(QString artist READ artist NOTIFY trackChanged)
     Q_PROPERTY(QString album READ album NOTIFY trackChanged)
@@ -80,6 +81,7 @@ public:
     double volume() const;
     void setVolume(double volume);
 
+    QString currentPath() const;
     QString title() const { return title_; }
     QString artist() const { return artist_; }
     QString album() const { return album_; }
@@ -109,6 +111,10 @@ public slots:
     void playFiles(const QList<QUrl>& urls);
     /// Adds files/folders to the end of the queue (starts playing if idle).
     void enqueueFiles(const QList<QUrl>& urls);
+    /// Plays exactly these files (library paths), first one now, replacing the queue.
+    void playPaths(const QStringList& paths);
+    /// Appends library paths to the queue (starts playing if idle).
+    void enqueuePaths(const QStringList& paths);
 
     void togglePlay();
     void pause();
@@ -124,6 +130,8 @@ public slots:
     void refresh();
 
 signals:
+    /// A different track became audible. Used by the library to count plays.
+    void trackStarted(const QString& path);
     void trackChanged();
     void stateChanged();
     void positionChanged();

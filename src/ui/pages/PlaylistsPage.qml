@@ -1,14 +1,61 @@
 import QtQuick
+import QtQuick.Window
 import Lyric.UI
 
+// Your playlists (and Liked Songs) as cards; opening one shows its songs.
 PageFrame {
-    title: qsTr("Playlists")
+    id: page
+
+    property var library
+    property var player
     hasSide: false
 
-    EmptyState {
-        anchors.centerIn: parent
-        icon: "playlists"
-        title: qsTr("No playlists yet")
-        message: qsTr("Use the + next to Your Playlists to create one.")
+    readonly property bool detailOpen: library ? (library.detailKind === "playlist" || library.detailKind === "liked") : false
+
+    title: detailOpen ? "" : qsTr("Playlists")
+
+    DetailView {
+        anchors.fill: parent
+        visible: page.detailOpen
+        library: page.library
+        player: page.player
+        onBackRequested: page.library.closeDetail()
+    }
+
+    GridView {
+        id: grid
+        anchors.fill: parent
+        visible: !page.detailOpen
+        clip: true
+        cellWidth: 138
+        cellHeight: 196
+        boundsBehavior: Flickable.StopAtBounds
+        model: page.library ? page.library.playlists : null
+
+        delegate: Item {
+            required property var model
+            width: grid.cellWidth
+            height: grid.cellHeight
+            MediaCard {
+                width: 122
+                cover: parent.model.cover
+                icon: parent.model.icon
+                title: parent.model.title
+                subtitle: parent.model.subtitle
+                onClicked: page.library.openPlaylist(parent.model.id)
+                onPlayClicked: parent.model.id === -1 ? page.library.playLiked(false) : page.library.playPlaylist(parent.model.id, false)
+            }
+        }
+
+        footer: Item {
+            width: grid.width
+            height: 60
+            PillButton {
+                y: 14
+                text: qsTr("New playlist")
+                icon: "plus"
+                onClicked: App.newPlaylist()
+            }
+        }
     }
 }

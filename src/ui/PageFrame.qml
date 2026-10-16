@@ -29,6 +29,7 @@ Item {
 
             Text {
                 id: titleText
+                visible: root.title.length > 0
                 x: 20
                 y: 20
                 text: root.title
@@ -41,16 +42,16 @@ Item {
             Item {
                 id: headerSlot
                 x: 20
-                y: titleText.y + titleText.height + 14
+                y: root.title.length > 0 ? titleText.y + titleText.height + 14 : 20
                 width: parent.width - 40
-                height: root.header ? root.header.implicitHeight : 0
+                height: root.header ? root.header.height : 0
                 children: root.header ? [root.header] : []
             }
 
             Item {
                 id: contentArea
                 x: 20
-                y: headerSlot.y + headerSlot.height + 16
+                y: headerSlot.y + headerSlot.height + (root.title.length > 0 || root.header ? 16 : 0)
                 width: parent.width - 40
                 height: parent.height - y - 16
             }

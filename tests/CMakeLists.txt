@@ -20,6 +20,7 @@ add_executable(lyric_tests
     core/LyricsTest.cpp
     core/EnergyTest.cpp
     core/MediaMetadataTest.cpp
+    core/LibraryTest.cpp
     core/EqualizerLowSampleRateTest.cpp
     core/Sha256Test.cpp
     core/TrackIdentityTest.cpp

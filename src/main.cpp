@@ -6,6 +6,7 @@
 // which this file creates and hands to the QML.
 
 #include "CoverImageProvider.hpp"
+#include "LibraryController.hpp"
 #include "PlayerController.hpp"
 
 #include <QByteArray>
@@ -13,6 +14,7 @@
 #include <QGuiApplication>
 #include <QList>
 #include <QQmlApplicationEngine>
+#include <QStandardPaths>
 #include <QUrl>
 #include <QVariant>
 
@@ -46,9 +48,15 @@ int main(int argc, char* argv[]) {
     // Declared before the QML engine so it outlives every QML object using it.
     lyric::ui::PlayerController player;
 
+    // The library database lives in the user's app-data folder (created if needed).
+    const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(dataDir);
+    lyric::ui::LibraryController library(&player, QDir(dataDir).filePath(QStringLiteral("library.sqlite3")));
+
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("cover"), new lyric::ui::CoverImageProvider);  // engine owns it
-    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)},
+                                 {QStringLiteral("library"), QVariant::fromValue(&library)}});
 
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
@@ -56,12 +64,17 @@ int main(int argc, char* argv[]) {
 
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Lyric/UI/Main.qml")));
 
-    // `lyric.exe song.mp3 "D:\Music\Album"` plays what it is given.
-    // (Temporary entry point until the library screen can add music.)
+    // Command line:
+    //   lyric.exe song.mp3 "D:\Music\Album"     plays what it is given
+    //   lyric.exe --add "D:\Music"               adds a folder to the library
     QList<QUrl> files;
     const QStringList args = QGuiApplication::arguments();
     for (qsizetype i = 1; i < args.size(); ++i) {
-        files << QUrl::fromLocalFile(args[i]);
+        if (args[i] == QLatin1String("--add") && i + 1 < args.size()) {
+            library.addFolder(QUrl::fromLocalFile(args[++i]));
+        } else {
+            files << QUrl::fromLocalFile(args[i]);
+        }
     }
     if (!files.isEmpty()) {
         player.playFiles(files);

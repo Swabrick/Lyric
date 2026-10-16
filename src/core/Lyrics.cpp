@@ -1,4 +1,5 @@
 #include "Lyric/core/Lyrics.hpp"
+#include "Lyric/core/PathUtil.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -204,7 +205,7 @@ std::optional<Lyrics> parseLyrics(const std::string& text) {
 std::optional<Lyrics> loadLyricsForTrack(const std::string& audioPath, const std::string& embeddedLyrics) {
     namespace fs = std::filesystem;
     if (!audioPath.empty()) {
-        fs::path sidecar(audioPath);  // same string->path convention as the rest of the engine
+        fs::path sidecar = pathFromUtf8(audioPath);  // engine strings are UTF-8 (PathUtil.hpp)
         sidecar.replace_extension(".lrc");
         std::error_code ec;
         if (fs::is_regular_file(sidecar, ec)) {

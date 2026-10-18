@@ -1,0 +1,339 @@
+#include "SettingsController.hpp"
+
+#include "PlayerController.hpp"
+
+#include "Lyric/core/AudioEngine.hpp"
+
+#include <QVector>
+
+#include <algorithm>
+
+namespace lyric::ui {
+
+namespace {
+
+struct Preset {
+    const char* name;
+    double gains[10];
+};
+
+// 31 Hz, 62, 125, 250, 500, 1 k, 2 k, 4 k, 8 k, 16 k
+constexpr Preset kPresets[] = {
+    {"Flat", {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+    {"Bass Boost", {6, 5, 4, 2, 0, 0, 0, 0, 0, 0}},
+    {"Treble Boost", {0, 0, 0, 0, 0, 0, 2, 4, 5, 6}},
+    {"Vocal", {-2, -2, -1, 1, 3, 4, 3, 1, 0, -1}},
+    {"Rock", {5, 4, 2, -1, -2, -1, 2, 4, 5, 5}},
+    {"Electronic", {5, 4, 1, 0, -2, 2, 1, 3, 4, 5}},
+    {"Acoustic", {4, 4, 3, 1, 1, 1, 2, 3, 3, 2}},
+};
+
+constexpr double kMaxGainDb = 12.0;
+
+std::string toUtf8(const QString& s) {
+    const QByteArray b = s.toUtf8();
+    return std::string(b.constData(), static_cast<std::size_t>(b.size()));
+}
+
+QString fromUtf8(const std::string& s) {
+    return QString::fromUtf8(s.c_str(), static_cast<qsizetype>(s.size()));
+}
+
+} // namespace
+
+SettingsController::SettingsController(PlayerController* player, const QString& filePath, QObject* parent)
+    : QObject(parent), player_(player), store_(toUtf8(filePath)) {
+    saveTimer_.setSingleShot(true);
+    saveTimer_.setInterval(400);
+    connect(&saveTimer_, &QTimer::timeout, this, &SettingsController::saveNow);
+
+    store_.load();
+    loadAll();
+    applyAll();
+
+    if (player_) {
+        // Remember the player's own modes and volume as they change.
+        connect(player_, &PlayerController::shuffleChanged, this, [this] {
+            store_.setBool("play.shuffle", player_->shuffle());
+            scheduleSave();
+        });
+        connect(player_, &PlayerController::repeatChanged, this, [this] {
+            store_.setString("play.repeat", toUtf8(player_->repeat()));
+            scheduleSave();
+        });
+        connect(player_, &PlayerController::autoplayChanged, this, [this] {
+            store_.setBool("play.autoplay", player_->autoplay());
+            scheduleSave();
+        });
+        connect(player_, &PlayerController::volumeChanged, this, [this] {
+            store_.setDouble("play.volume", player_->volume());
+            scheduleSave();
+        });
+    }
+}
+
+SettingsController::~SettingsController() {
+    saveNow();
+}
+
+void SettingsController::loadAll() {
+    eqEnabled_ = store_.getBool("eq.enabled", true);
+    for (int i = 0; i < 10; ++i) {
+        eqDb_[i] = std::clamp(store_.getDouble("eq.band" + std::to_string(i), 0.0), -kMaxGainDb, kMaxGainDb);
+    }
+    eqPreset_ = fromUtf8(store_.getString("eq.preset", "Flat"));
+    const QString feed = fromUtf8(store_.getString("audio.crossfeed", "off"));
+    crossfeed_ = (feed == "weak" || feed == "normal" || feed == "strong") ? feed : QStringLiteral("off");
+    transitionMode_ = store_.getString("transition.mode", "simple") == "smart" ? QStringLiteral("smart") : QStringLiteral("simple");
+    crossfadeSeconds_ = std::clamp(store_.getDouble("transition.seconds", 3.0), 0.0, 12.0);
+    loudnessMatching_ = store_.getBool("loudness.enabled", true);
+    targetLufs_ = std::clamp(store_.getDouble("loudness.target", -16.0), -30.0, -8.0);
+    beatSync_ = store_.getBool("transition.beatsync", true);
+    idleSeconds_ = std::clamp(store_.getDouble("ui.idleSeconds", 20.0), 0.0, 600.0);
+    profileName_ = fromUtf8(store_.getString("profile.name", ""));
+    profilePicture_ = QUrl(fromUtf8(store_.getString("profile.picture", "")));
+}
+
+void SettingsController::applyAll() {
+    if (!player_) {
+        return;
+    }
+    applyEq();
+    applyTransitions();
+    player_->engine().setBs2bEnabled(crossfeed_ != QLatin1String("off"));
+    using Preset = lyric::core::BS2B::Preset;
+    player_->engine().setBs2bPreset(crossfeed_ == QLatin1String("weak") ? Preset::Weak
+                                    : crossfeed_ == QLatin1String("strong") ? Preset::Strong : Preset::Normal);
+
+    player_->setShuffle(store_.getBool("play.shuffle", false));
+    player_->setRepeat(fromUtf8(store_.getString("play.repeat", "off")));
+    player_->setAutoplay(store_.getBool("play.autoplay", false));
+    player_->setVolume(std::clamp(store_.getDouble("play.volume", 1.0), 0.0, 1.0));
+}
+
+void SettingsController::applyEq() {
+    if (!player_) {
+        return;
+    }
+    for (int i = 0; i < 10; ++i) {
+        player_->engine().setEqBandGain(i, eqEnabled_ ? eqDb_[i] : 0.0);
+    }
+}
+
+void SettingsController::applyTransitions() {
+    if (!player_) {
+        return;
+    }
+    auto& engine = player_->engine();
+    engine.setCrossfadeDuration(crossfadeSeconds_);
+    engine.setTransitionMode(transitionMode_ == QLatin1String("smart") ? lyric::core::TransitionMode::Smart
+                                                                      : lyric::core::TransitionMode::SimpleCrossfade);
+    lyric::core::TransitionOptions options;
+    options.matchLoudness = loudnessMatching_;
+    options.targetLoudnessLufs = targetLufs_;
+    options.beatSync = beatSync_;
+    engine.setTransitionOptions(options);
+}
+
+void SettingsController::scheduleSave() {
+    saveTimer_.start();
+}
+
+void SettingsController::saveNow() {
+    saveTimer_.stop();
+    if (store_.dirty()) {
+        store_.save();
+    }
+}
+
+// ---------------------------------------------------------------- equalizer
+
+QVariantList SettingsController::eqGains() const {
+    QVariantList list;
+    for (double db : eqDb_) {
+        list << db;
+    }
+    return list;
+}
+
+QStringList SettingsController::eqBandLabels() const {
+    return {"31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"};
+}
+
+QStringList SettingsController::eqPresetNames() const {
+    QStringList names;
+    for (const Preset& p : kPresets) {
+        names << QString::fromLatin1(p.name);
+    }
+    return names;
+}
+
+QVector<double> SettingsController::presetGains(const QString& name) {
+    for (const Preset& p : kPresets) {
+        if (name == QLatin1String(p.name)) {
+            return QVector<double>(std::begin(p.gains), std::end(p.gains));
+        }
+    }
+    return {};
+}
+
+void SettingsController::setEqEnabled(bool on) {
+    if (on == eqEnabled_) {
+        return;
+    }
+    eqEnabled_ = on;
+    store_.setBool("eq.enabled", on);
+    applyEq();
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setEqGain(int band, double db) {
+    if (band < 0 || band >= 10) {
+        return;
+    }
+    db = std::clamp(db, -kMaxGainDb, kMaxGainDb);
+    eqDb_[band] = db;
+    store_.setDouble("eq.band" + std::to_string(band), db);
+    eqPreset_ = QStringLiteral("Custom");
+    store_.setString("eq.preset", "Custom");
+    if (!eqEnabled_) {
+        eqEnabled_ = true;  // touching a slider means "I want to hear this"
+        store_.setBool("eq.enabled", true);
+        applyEq();
+    } else if (player_) {
+        player_->engine().setEqBandGain(band, db);
+    }
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::applyEqPreset(const QString& name) {
+    const QVector<double> gains = presetGains(name);
+    if (gains.size() != 10) {
+        return;
+    }
+    for (int i = 0; i < 10; ++i) {
+        eqDb_[i] = gains[i];
+        store_.setDouble("eq.band" + std::to_string(i), gains[i]);
+    }
+    eqPreset_ = name;
+    store_.setString("eq.preset", toUtf8(name));
+    eqEnabled_ = true;
+    store_.setBool("eq.enabled", true);
+    applyEq();
+    scheduleSave();
+    emit changed();
+}
+
+// ---------------------------------------------------------------- audio
+
+void SettingsController::setCrossfeed(const QString& mode) {
+    const QString clean = (mode == "weak" || mode == "normal" || mode == "strong") ? mode : QStringLiteral("off");
+    if (clean == crossfeed_) {
+        return;
+    }
+    crossfeed_ = clean;
+    store_.setString("audio.crossfeed", toUtf8(clean));
+    if (player_) {
+        using Preset = lyric::core::BS2B::Preset;
+        player_->engine().setBs2bPreset(clean == "weak" ? Preset::Weak : clean == "strong" ? Preset::Strong : Preset::Normal);
+        player_->engine().setBs2bEnabled(clean != "off");
+    }
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setTransitionMode(const QString& mode) {
+    const QString clean = mode == QLatin1String("smart") ? QStringLiteral("smart") : QStringLiteral("simple");
+    if (clean == transitionMode_) {
+        return;
+    }
+    transitionMode_ = clean;
+    store_.setString("transition.mode", toUtf8(clean));
+    applyTransitions();
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setCrossfadeSeconds(double seconds) {
+    seconds = std::clamp(seconds, 0.0, 12.0);
+    if (seconds == crossfadeSeconds_) {
+        return;
+    }
+    crossfadeSeconds_ = seconds;
+    store_.setDouble("transition.seconds", seconds);
+    applyTransitions();
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setLoudnessMatching(bool on) {
+    if (on == loudnessMatching_) {
+        return;
+    }
+    loudnessMatching_ = on;
+    store_.setBool("loudness.enabled", on);
+    applyTransitions();
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setTargetLufs(double lufs) {
+    lufs = std::clamp(lufs, -30.0, -8.0);
+    if (lufs == targetLufs_) {
+        return;
+    }
+    targetLufs_ = lufs;
+    store_.setDouble("loudness.target", lufs);
+    applyTransitions();
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setBeatSync(bool on) {
+    if (on == beatSync_) {
+        return;
+    }
+    beatSync_ = on;
+    store_.setBool("transition.beatsync", on);
+    applyTransitions();
+    scheduleSave();
+    emit changed();
+}
+
+// ---------------------------------------------------------------- interface
+
+void SettingsController::setIdleSeconds(double seconds) {
+    seconds = std::clamp(seconds, 0.0, 600.0);
+    if (seconds == idleSeconds_) {
+        return;
+    }
+    idleSeconds_ = seconds;
+    store_.setDouble("ui.idleSeconds", seconds);
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setProfileName(const QString& name) {
+    const QString clean = name.trimmed();
+    if (clean == profileName_) {
+        return;
+    }
+    profileName_ = clean;
+    store_.setString("profile.name", toUtf8(clean));
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setProfilePicture(const QUrl& url) {
+    if (url == profilePicture_) {
+        return;
+    }
+    profilePicture_ = url;
+    store_.setString("profile.picture", toUtf8(url.toString()));
+    scheduleSave();
+    emit changed();
+}
+
+} // namespace lyric::ui

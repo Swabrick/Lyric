@@ -55,6 +55,8 @@ PlayerController::PlayerController(std::unique_ptr<lyric::core::AudioEngine> eng
       lyrics_(new LyricsModel(this)),
       queue_(new QueueModel(this)) {
     engine_->prepare(sampleRate, channels);
+    engine_->setAnalysisCache(analysis_);  // Smart transitions and the info panel share one analysis
+    installFeeder(std::make_unique<lyric::core::ContextDeck>(":memory:"));
 
     timer_.setTimerType(Qt::PreciseTimer);
     timer_.setInterval(kPollIntervalMs);
@@ -64,7 +66,255 @@ PlayerController::PlayerController(std::unique_ptr<lyric::core::AudioEngine> eng
 
 PlayerController::~PlayerController() {
     timer_.stop();
+    if (feeder_) {
+        feeder_->clearContext();  // tracks drawn but never heard go back into the deck
+    }
     engine_->stop();
+}
+
+void PlayerController::installFeeder(std::unique_ptr<lyric::core::ContextDeck> deck) {
+    feeder_.reset();  // holds a reference to the old deck
+    deck_ = std::move(deck);
+    feeder_ = std::make_unique<lyric::core::QueueFeeder>(*deck_);
+    feeder_->setRepeat(lyric::core::RepeatMode::Off);
+    setLibraryProvider(libraryProvider_);
+}
+
+void PlayerController::setShuffleStore(const QString& dbPath) {
+    if (feeder_ && feeder_->hasContext()) {
+        return;  // too late: a context is already running
+    }
+    auto deck = std::make_unique<lyric::core::ContextDeck>(toEngine(dbPath));
+    if (!deck->isOpen()) {
+        return;  // keep the in-memory deck; shuffle still works, it just is not remembered
+    }
+    const lyric::core::RepeatMode mode = feeder_->repeat();
+    installFeeder(std::move(deck));
+    feeder_->setRepeat(mode);
+}
+
+void PlayerController::setLibraryProvider(std::function<QStringList()> provider) {
+    libraryProvider_ = std::move(provider);
+    if (!feeder_) {
+        return;
+    }
+    if (!libraryProvider_) {
+        feeder_->setAutoplay(false, nullptr);
+        return;
+    }
+    feeder_->setAutoplay(autoplay_, [this]() {
+        std::vector<std::string> out;
+        const QStringList all = libraryProvider_ ? libraryProvider_() : QStringList();
+        out.reserve(static_cast<std::size_t>(all.size()));
+        for (const QString& p : all) {
+            out.push_back(toEngine(p));
+        }
+        return out;
+    });
+}
+
+// ---------------------------------------------------------------- play modes
+
+void PlayerController::setShuffle(bool on) {
+    if (on == shuffle_) {
+        return;
+    }
+    shuffle_ = on;
+    if (feeder_->hasContext()) {
+        // Drop the waiting queue, switch the feeder and refill from the new source.
+        const auto upcoming = engine_->upcomingPaths();
+        const std::size_t ahead = upcoming.size() - std::min(upcoming.size(), engine_->queuedPaths().size());
+        for (std::size_t i = 0; i < ahead; ++i) {
+            feeder_->dropped(upcoming[i]);  // already mixed in: it will be heard, whatever happens
+        }
+        feeder_->discardPending();
+        engine_->clearQueue();
+        feeder_->setShuffle(on, currentPath_);
+        topUp();
+    }
+    emit shuffleChanged();
+    updateDeckSummary();
+}
+
+QString PlayerController::repeat() const {
+    switch (feeder_->repeat()) {
+        case lyric::core::RepeatMode::All: return QStringLiteral("all");
+        case lyric::core::RepeatMode::One: return QStringLiteral("one");
+        case lyric::core::RepeatMode::Off: break;
+    }
+    return QStringLiteral("off");
+}
+
+void PlayerController::setRepeat(const QString& mode) {
+    using lyric::core::RepeatMode;
+    const RepeatMode wanted = mode == QLatin1String("all") ? RepeatMode::All
+                              : mode == QLatin1String("one") ? RepeatMode::One : RepeatMode::Off;
+    if (wanted == feeder_->repeat()) {
+        return;
+    }
+    feeder_->setRepeat(wanted);
+    rebuildQueue();
+    emit repeatChanged();
+}
+
+void PlayerController::setAutoplay(bool on) {
+    if (on == autoplay_) {
+        return;
+    }
+    autoplay_ = on;
+    setLibraryProvider(libraryProvider_);
+    emit autoplayChanged();
+}
+
+QString PlayerController::contextKey() const {
+    return feeder_->hasContext() ? QString::fromStdString(feeder_->contextKey()) : QString();
+}
+
+void PlayerController::updateDeckSummary() {
+    QString text;
+    if (feeder_->hasContext() && feeder_->shuffle()) {
+        const std::string key = feeder_->contextKey();
+        const std::size_t left = deck_->unplayedCount(key) + deck_->pendingCount(key);
+        const std::size_t total = left + deck_->playedCount(key);
+        text = tr("%1 of %2 songs left in this shuffle").arg(left).arg(total);
+    }
+    if (text != deckSummary_) {
+        deckSummary_ = text;
+        emit deckChanged();
+    }
+}
+
+/// Keeps the engine's queue topped up to kLookahead tracks from the current context.
+void PlayerController::topUp() {
+    if (!feeder_->hasContext() || !engine_->isRunning()) {
+        return;
+    }
+    const std::size_t want = feeder_->lookahead(kLookahead);
+    const std::size_t have = engine_->upcomingPaths().size();
+    if (have >= want) {
+        return;
+    }
+    for (const std::string& path : feeder_->take(want - have, currentPath_)) {
+        engine_->enqueue(path);
+    }
+}
+
+/// Throws the waiting queue away and refills it (after shuffle/repeat changes).
+void PlayerController::rebuildQueue() {
+    if (!feeder_->hasContext()) {
+        return;
+    }
+    const auto upcoming = engine_->upcomingPaths();
+    const std::size_t ahead = upcoming.size() - std::min(upcoming.size(), engine_->queuedPaths().size());
+    for (std::size_t i = 0; i < ahead; ++i) {
+        feeder_->dropped(upcoming[i]);
+    }
+    feeder_->discardPending();
+    engine_->clearQueue();
+    topUp();
+}
+
+void PlayerController::playContext(const QString& key, const QStringList& paths, int startRow, int shuffleMode) {
+    if (paths.isEmpty()) {
+        return;
+    }
+    if (shuffleMode >= 0 && (shuffleMode == 1) != shuffle_) {
+        shuffle_ = shuffleMode == 1;
+        emit shuffleChanged();
+    }
+    std::vector<std::string> list;
+    list.reserve(static_cast<std::size_t>(paths.size()));
+    for (const QString& p : paths) {
+        list.push_back(toEngine(p));
+    }
+    feeder_->setContext(toEngine(key), std::move(list), startRow, shuffle_);
+    const auto first = feeder_->firstTrack();
+    if (!first) {
+        return;
+    }
+    std::vector<std::string> order{*first};
+    for (std::string& more : feeder_->take(feeder_->lookahead(kLookahead) - 1, *first)) {
+        order.push_back(std::move(more));
+    }
+    history_.clear();
+    suppressHistoryPush_ = false;
+    setNotice({});
+    engine_->playOrder(order);
+    updateDeckSummary();
+    emit deckChanged();
+}
+
+void PlayerController::resetShuffleHistory() {
+    if (!feeder_->hasContext() || !feeder_->shuffle()) {
+        emit message(tr("Shuffle history is cleared for the list that is shuffled; nothing is shuffled now."));
+        return;
+    }
+    engine_->clearQueue();
+    feeder_->resetHistory();
+    if (!currentPath_.empty()) {
+        feeder_->dropped(currentPath_);
+    }
+    topUp();
+    updateDeckSummary();
+    emit message(tr("Play history reset"));
+}
+
+void PlayerController::refreshContext(const QString& key, const QStringList& paths) {
+    std::vector<std::string> list;
+    list.reserve(static_cast<std::size_t>(paths.size()));
+    for (const QString& p : paths) {
+        list.push_back(toEngine(p));
+    }
+    if (feeder_->refreshMembers(toEngine(key), std::move(list))) {
+        updateDeckSummary();
+    }
+}
+
+int PlayerController::editableIndex(int row) const {
+    if (row < 1) {
+        return -1;
+    }
+    const auto upcoming = engine_->upcomingPaths();
+    const auto queued = engine_->queuedPaths();
+    const std::size_t ahead = upcoming.size() - std::min(upcoming.size(), queued.size());
+    const long index = static_cast<long>(row - 1) - static_cast<long>(ahead);
+    return (index >= 0 && static_cast<std::size_t>(index) < queued.size()) ? static_cast<int>(index) : -1;
+}
+
+bool PlayerController::removeQueueRow(int row) {
+    const int index = editableIndex(row);
+    if (index < 0) {
+        emit message(tr("That song is about to start"));
+        return false;
+    }
+    const std::string path = engine_->queuedPaths()[static_cast<std::size_t>(index)];
+    if (!engine_->removeQueued(static_cast<std::size_t>(index))) {
+        return false;
+    }
+    feeder_->dropped(path);
+    topUp();
+    return true;
+}
+
+bool PlayerController::moveQueueRow(int from, int to) {
+    const int a = editableIndex(from);
+    const int b = editableIndex(to);
+    if (a < 0 || b < 0) {
+        return false;
+    }
+    return engine_->moveQueued(static_cast<std::size_t>(a), static_cast<std::size_t>(b));
+}
+
+void PlayerController::playNext(const QString& path) {
+    if (path.isEmpty()) {
+        return;
+    }
+    if (!engine_->isRunning()) {
+        playContext(QStringLiteral("adhoc"), {path}, 0, -1);
+        return;
+    }
+    engine_->insertQueued(0, toEngine(path));
+    emit message(tr("Playing next"));
 }
 
 double PlayerController::volume() const {
@@ -123,9 +373,11 @@ void PlayerController::playFiles(const QList<QUrl>& urls) {
     if (!toEnginePaths(urls, order)) {
         return;
     }
-    history_.clear();
-    suppressHistoryPush_ = false;
-    engine_->playOrder(order);
+    QStringList paths;
+    for (const std::string& p : order) {
+        paths << fromEngine(p);
+    }
+    playContext(QStringLiteral("adhoc"), paths, 0, -1);
 }
 
 void PlayerController::enqueueFiles(const QList<QUrl>& urls) {
@@ -134,8 +386,11 @@ void PlayerController::enqueueFiles(const QList<QUrl>& urls) {
         return;
     }
     if (!engine_->isRunning()) {
-        history_.clear();
-        engine_->playOrder(paths);
+        QStringList list;
+        for (const std::string& p : paths) {
+            list << fromEngine(p);
+        }
+        playContext(QStringLiteral("adhoc"), list, 0, -1);
         return;
     }
     for (const std::string& path : paths) {
@@ -144,18 +399,7 @@ void PlayerController::enqueueFiles(const QList<QUrl>& urls) {
 }
 
 void PlayerController::playPaths(const QStringList& paths) {
-    std::vector<std::string> order;
-    order.reserve(static_cast<std::size_t>(paths.size()));
-    for (const QString& p : paths) {
-        order.push_back(toEngine(p));
-    }
-    if (order.empty()) {
-        return;
-    }
-    history_.clear();
-    suppressHistoryPush_ = false;
-    setNotice({});
-    engine_->playOrder(order);
+    playContext(QStringLiteral("adhoc"), paths, 0, -1);
 }
 
 void PlayerController::enqueuePaths(const QStringList& paths) {
@@ -183,6 +427,7 @@ void PlayerController::togglePlay() {
         case State::Paused: resume(); break;
         case State::Finished:
             if (!currentPath_.empty()) {
+                feeder_->clearContext();
                 engine_->playOrder({currentPath_});  // play the last track again
             }
             break;
@@ -229,6 +474,14 @@ void PlayerController::playQueueRow(int row) {
     const std::vector<std::string> upcoming = engine_->upcomingPaths();
     const std::size_t first = static_cast<std::size_t>(row - 1);
     if (first >= upcoming.size()) {
+        return;
+    }
+    if (feeder_->hasContext() && feeder_->shuffle()) {
+        // Tracks skipped over were drawn but never heard: give them back to the
+        // deck, count the chosen one as heard, and refill behind it.
+        feeder_->discardPending();
+        feeder_->dropped(upcoming[first]);
+        engine_->playOrder({upcoming[first]});
         return;
     }
     engine_->playOrder(std::vector<std::string>(upcoming.begin() + static_cast<std::ptrdiff_t>(first), upcoming.end()));
@@ -279,6 +532,7 @@ void PlayerController::refresh() {
 
     // The "up next" list changes rarely; checking it every few ticks is plenty.
     if (trackJustChanged || (++analysisTicks_ % kQueueSyncEveryTicks) == 0) {
+        topUp();
         syncQueue(engine_->upcomingPaths());
     }
     if (analysisState_ == QStringLiteral("pending") && (analysisTicks_ % kAnalysisPollEveryTicks) == 0) {
@@ -353,6 +607,8 @@ void PlayerController::onTrackChanged(const std::string& newPath) {
         lyrics_->clear();
     }
 
+    feeder_->trackStarted(newPath);  // a shuffled track now counts as heard
+    updateDeckSummary();
     emit trackStarted(qpath);
 
     // Tempo / key / energy are worked out in the background.
@@ -404,6 +660,11 @@ void PlayerController::syncQueue(const std::vector<std::string>& upcoming) {
     shownCurrent_ = currentPath_;
     queueShown_ = true;
 
+    // The first `ahead` rows are already mixed into the output and can't be edited.
+    const std::size_t waiting = engine_->queuedPaths().size();
+    const std::size_t ahead = upcoming.size() - std::min(upcoming.size(), waiting);
+    std::size_t position = 0;
+
     QVector<QueueModel::Item> items;
     auto add = [&](const std::string& path, bool current) {
         const Meta& meta = metaFor(path);
@@ -413,6 +674,7 @@ void PlayerController::syncQueue(const std::vector<std::string>& upcoming) {
         item.durationSeconds = meta.durationSeconds;
         item.cover = QUrl(CoverImageProvider::urlForPath(fromEngine(path)));
         item.current = current;
+        item.editable = !current && position >= ahead;
         items.push_back(std::move(item));
     };
     if (!currentPath_.empty()) {
@@ -420,6 +682,7 @@ void PlayerController::syncQueue(const std::vector<std::string>& upcoming) {
     }
     for (const std::string& path : upcoming) {
         add(path, false);
+        ++position;
     }
     queue_->setItems(std::move(items));
 }

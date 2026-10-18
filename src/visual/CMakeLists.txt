@@ -5,6 +5,7 @@
 add_library(lyric_visual STATIC
     KMeans.cpp
     SpectrumAnalyzer.cpp
+    BarResampler.cpp
 )
 
 target_include_directories(lyric_visual

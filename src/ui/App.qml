@@ -13,4 +13,5 @@ QtObject {
     function newPlaylist(pathToAdd) { if (host) host.newPlaylist(pathToAdd || "") }
     function navigate(page) { if (host) host.navigate(page) }
     function openPlaylist(id) { if (host) host.openPlaylist(id) }
+    function editProfile() { if (host) host.editProfile() }
 }

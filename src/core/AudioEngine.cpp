@@ -131,6 +131,35 @@ void AudioEngine::clearQueue() {
     queue_.clear();
 }
 
+bool AudioEngine::removeQueued(std::size_t index) {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (index >= queue_.size()) {
+        return false;
+    }
+    queue_.erase(queue_.begin() + static_cast<std::ptrdiff_t>(index));
+    return true;
+}
+
+bool AudioEngine::moveQueued(std::size_t from, std::size_t to) {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (from >= queue_.size() || to >= queue_.size()) {
+        return false;
+    }
+    if (from == to) {
+        return true;
+    }
+    std::string moved = std::move(queue_[from]);
+    queue_.erase(queue_.begin() + static_cast<std::ptrdiff_t>(from));
+    queue_.insert(queue_.begin() + static_cast<std::ptrdiff_t>(to), std::move(moved));
+    return true;
+}
+
+void AudioEngine::insertQueued(std::size_t index, const std::string& path) {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    index = std::min(index, queue_.size());
+    queue_.insert(queue_.begin() + static_cast<std::ptrdiff_t>(index), path);
+}
+
 bool AudioEngine::start() {
     if (!prepared_ || running_) {
         return false;
@@ -424,11 +453,19 @@ void AudioEngine::setFirstTrackStartOffset(double seconds) {
 }
 
 void AudioEngine::setEqBandGain(int bandIndex, double gainDb) {
-    eq_.setBandGain(bandIndex, gainDb);
+    if (bandIndex < 0 || bandIndex >= Equalizer::kBandCount) {
+        return;
+    }
+    eqTargetDb_[static_cast<std::size_t>(bandIndex)].store(gainDb, std::memory_order_relaxed);
+    eqDirtyMask_.fetch_or(1u << bandIndex, std::memory_order_release);
 }
 
 void AudioEngine::setBs2bPreset(BS2B::Preset preset) {
-    bs2b_.prepare(sampleRate_, preset); // re-preparing resets filter state - acceptable for a preset change
+    bs2bPresetRequest_.store(static_cast<int>(preset), std::memory_order_release);
+}
+
+void AudioEngine::setBs2bEnabled(bool enabled) {
+    bs2bEnabled_.store(enabled, std::memory_order_relaxed);
 }
 
 void AudioEngine::runEngineThread() {
@@ -986,8 +1023,19 @@ void AudioEngine::playQueue() {
             }
 
             std::copy(finalFrame, finalFrame + channelCount_, processed.begin());
+            // DSP changes asked for by the UI thread are applied here, on the thread that runs the filters.
+            if (const std::uint32_t dirty = eqDirtyMask_.exchange(0, std::memory_order_acquire); dirty != 0) {
+                for (int band = 0; band < Equalizer::kBandCount; ++band) {
+                    if ((dirty & (1u << band)) != 0) {
+                        eq_.setBandGain(band, eqTargetDb_[static_cast<std::size_t>(band)].load(std::memory_order_relaxed));
+                    }
+                }
+            }
+            if (const int preset = bs2bPresetRequest_.exchange(-1, std::memory_order_acquire); preset >= 0 && channelCount_ == 2) {
+                bs2b_.prepare(sampleRate_, static_cast<BS2B::Preset>(preset));
+            }
             eq_.process(processed.data(), 1);
-            if (channelCount_ == 2) {
+            if (channelCount_ == 2 && bs2bEnabled_.load(std::memory_order_relaxed)) {
                 bs2b_.process(processed.data(), 1);
             }
             // Safety net: a boost, an EQ gain or two loud tracks summing in a

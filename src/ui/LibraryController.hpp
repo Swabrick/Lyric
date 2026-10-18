@@ -117,6 +117,10 @@ public slots:
     void playModelRow(QObject* model, int row);
     void playPath(const QString& path);
     void enqueuePath(const QString& path);
+    void playNextPath(const QString& path);
+    /// Shuffles the whole library with its persistent deck (no song repeats until all have played).
+    void playLibraryShuffled();
+    int artistSongCount(const QString& artist) const;
     void playAlbum(const QString& album, const QString& artist, bool shuffled = false);
     void playArtist(const QString& artist, bool shuffled = false);
     void playPlaylist(qint64 id, bool shuffled = false);
@@ -165,9 +169,10 @@ private:
     void setDetail(const QString& kind, const QString& title, const QString& subtitle, const QString& coverPath, qint64 id);
     QVariantMap trackRow(const lyric::core::LibraryTrack& track, int number) const;
     QVector<QVariantMap> trackRows(const std::vector<lyric::core::LibraryTrack>& tracks) const;
-    QStringList pathsOf(const std::vector<lyric::core::LibraryTrack>& tracks, bool shuffled) const;
+    QStringList pathsOf(const std::vector<lyric::core::LibraryTrack>& tracks) const;
+    void refreshPlaylistContext(qint64 id);
     static QString coverUrl(const std::string& path);
-    void playTracks(const std::vector<lyric::core::LibraryTrack>& tracks, bool shuffled);
+    void playTracks(const QString& contextKey, const std::vector<lyric::core::LibraryTrack>& tracks, bool shuffled);
 
     PlayerController* player_;
     std::unique_ptr<lyric::core::LibraryDatabase> db_;

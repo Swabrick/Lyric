@@ -21,6 +21,7 @@ QVariant QueueModel::data(const QModelIndex& index, int role) const {
         case DurationTextRole: return formatDuration(item.durationSeconds);
         case CoverRole: return item.cover;
         case CurrentRole: return item.current;
+        case EditableRole: return item.editable;
         default: return {};
     }
 }
@@ -32,6 +33,7 @@ QHash<int, QByteArray> QueueModel::roleNames() const {
         {DurationTextRole, "durationText"},
         {CoverRole, "cover"},
         {CurrentRole, "current"},
+        {EditableRole, "editable"},
     };
 }
 

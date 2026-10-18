@@ -1,22 +1,238 @@
 import QtQuick
 import Lyric.UI
 
-PageFrame {
-    title: ""
-    hasSide: true
+// The expanded Now Playing screen (mockup 2): a large stage on the left with
+// the song, progress and controls, and the editable "Up Next" list on the right.
+// The stage is where video playback will be shown too.
+Item {
+    id: root
 
-    EmptyState {
-        anchors.centerIn: parent
-        icon: "note"
-        title: qsTr("Nothing playing")
-    }
+    property var player
+    property var library
+    property bool showLyrics: true
 
-    sidePanels: [
+    readonly property bool hasTrack: player ? player.hasTrack : false
+    readonly property bool hasPalette: player ? player.hasPalette : false
+    readonly property color tint: hasPalette ? player.palette[0] : "#B9774A"
+    property color shownTint: tint
+    Behavior on shownTint { ColorAnimation { duration: 700 } }
+
+    Row {
+        anchors.fill: parent
+        spacing: Theme.gutter
+
+        // ---- The stage ----
+        Panel {
+            id: stage
+            width: parent.width - Theme.sidePanelWidth - Theme.gutter
+            height: parent.height
+            clip: true
+
+            // Artwork fills the stage, darkened towards the bottom so text stays readable.
+            Rectangle {
+                anchors.fill: parent
+                radius: Theme.panelRadius
+                gradient: Gradient {
+                    GradientStop { position: 0; color: Qt.darker(root.shownTint, 2.4) }
+                    GradientStop { position: 1; color: "#0A0C0E" }
+                }
+            }
+            Image {
+                id: backdrop
+                anchors.fill: parent
+                source: root.player && root.player.coverUrl.toString().length > 0 ? root.player.coverUrl + "?round=2" : ""
+                sourceSize: Qt.size(width, height)
+                fillMode: Image.PreserveAspectCrop
+                asynchronous: true
+                cache: false
+                opacity: status === Image.Ready ? 0.85 : 0
+                Behavior on opacity { NumberAnimation { duration: 400 } }
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: Theme.panelRadius
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.10) }
+                    GradientStop { position: 0.45; color: Qt.rgba(0, 0, 0, 0.30) }
+                    GradientStop { position: 1.0; color: Qt.rgba(0.02, 0.03, 0.04, 0.96) }
+                }
+            }
+
+            Chip {
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 18
+                visible: root.hasTrack && root.player.lyrics.hasLyrics
+                text: qsTr("Lyrics")
+                selected: root.showLyrics
+                onClicked: root.showLyrics = !root.showLyrics
+            }
+
+            EmptyState {
+                anchors.centerIn: parent
+                visible: !root.hasTrack
+                icon: "note"
+                title: qsTr("Nothing playing")
+            }
+
+            // Synced lyrics above the controls, when the song has any.
+            LyricsView {
+                visible: root.hasTrack && root.showLyrics && root.player.lyrics.hasLyrics
+                x: 0
+                y: parent.height * 0.14
+                width: parent.width
+                height: Math.max(120, parent.height - y - 230)
+                player: root.player
+                u: 1.1
+            }
+
+            // Title, artist, progress, controls.
+            Column {
+                id: info
+                x: 28
+                y: parent.height - height - 22
+                width: parent.width - 56
+                spacing: 0
+                visible: root.hasTrack
+
+                Text {
+                    width: parent.width
+                    text: root.player ? root.player.title : ""
+                    elide: Text.ElideRight
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 26
+                    font.weight: Font.Medium
+                }
+                Text {
+                    width: parent.width
+                    topPadding: 4
+                    text: root.player ? root.player.artist : ""
+                    elide: Text.ElideRight
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 15
+                }
+                Item { width: 1; height: 14 }
+                SeekBar {
+                    id: seek
+                    width: parent.width
+                    value: root.player ? root.player.position : 0
+                    maximum: root.player ? root.player.duration : 0
+                    fillColor: Theme.accentBright
+                    onSeekRequested: (s) => root.player.seek(s)
+                }
+                Item {
+                    width: parent.width
+                    height: 18
+                    Text { text: Format.time(seek.shown); color: Theme.textTertiary; font.family: Theme.fontFamily; font.pixelSize: 12 }
+                    Text {
+                        anchors.right: parent.right
+                        text: root.player && root.player.duration > 0 ? Format.time(root.player.duration) : ""
+                        color: Theme.textTertiary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                    }
+                }
+                Item {
+                    width: parent.width
+                    height: 70
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 26
+                        ModeButton { anchors.verticalCenter: parent.verticalCenter; player: root.player; kind: "shuffle"; size: 40 }
+                        TransportButton { anchors.verticalCenter: parent.verticalCenter; size: 40; icon: "previous"; filledIcon: true; onClicked: root.player.previous() }
+                        TransportButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            big: true
+                            size: 62
+                            iconSize: 27
+                            icon: root.player && root.player.playing ? "pause" : "play"
+                            filledIcon: true
+                            onClicked: root.player.togglePlay()
+                        }
+                        TransportButton { anchors.verticalCenter: parent.verticalCenter; size: 40; icon: "next"; filledIcon: true; onClicked: root.player.next() }
+                        ModeButton { anchors.verticalCenter: parent.verticalCenter; player: root.player; kind: "repeat"; size: 40 }
+                    }
+                    VolumeSlider {
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 130
+                        value: root.player ? root.player.volume : 1
+                        onMoved: (v) => root.player.volume = v
+                    }
+                    TransportButton {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        icon: "more"
+                        filledIcon: true
+                        onClicked: App.openTrackMenu(root.player.currentPath, 28, stage.height - 200)
+                    }
+                }
+            }
+        }
+
+        // ---- Up Next ----
         SidePanel {
             width: Theme.sidePanelWidth
-            height: parent ? parent.height : 400
+            height: parent.height
             title: qsTr("Up Next")
-            EmptyState { anchors.centerIn: parent; icon: "playlists"; title: qsTr("Queue is empty") }
+
+            Row {
+                anchors.right: parent.right
+                y: -34
+                spacing: 8
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Autoplay")
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 12
+                }
+                ToggleSwitch {
+                    anchors.verticalCenter: parent.verticalCenter
+                    checked: root.player ? root.player.autoplay : false
+                    onToggled: (on) => root.player.autoplay = on
+                }
+            }
+
+            Item {
+                id: listArea
+                x: -8
+                width: parent.width + 16
+                height: parent.height - 20
+
+                Text {
+                    id: deckNote
+                    x: 8
+                    width: parent.width - 16
+                    visible: root.player && root.player.deckSummary.length > 0
+                    text: root.player ? root.player.deckSummary : ""
+                    elide: Text.ElideRight
+                    color: Theme.textTertiary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 11
+                }
+                ListView {
+                    id: list
+                    y: deckNote.visible ? deckNote.height + 6 : 0
+                    width: parent.width
+                    height: parent.height - y
+                    clip: true
+                    spacing: 2
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.player ? root.player.queue : null
+                    delegate: QueueRow { width: list.width; player: root.player; rowCount: list.count }
+                    move: Transition { NumberAnimation { properties: "y"; duration: 160 } }
+                }
+                EmptyState {
+                    anchors.centerIn: parent
+                    visible: list.count === 0
+                    icon: "playlists"
+                    title: qsTr("Queue is empty")
+                }
+            }
         }
-    ]
+    }
 }

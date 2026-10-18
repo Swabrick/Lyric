@@ -23,8 +23,12 @@ Window {
     property var player: null          // PlayerController (C++)
     property var library: null         // LibraryController (C++)
     property var playlists: null
-    property string profileName: ""
-    property url profilePicture: ""
+    property var settings: null         // SettingsController (C++)
+    readonly property string profileName: settings ? settings.profileName : ""
+    readonly property url profilePicture: settings ? settings.profilePicture : ""
+
+    // The slim player bar shows on every screen that doesn't already have full controls.
+    readonly property bool showMini: player !== null && player.hasTrack && page !== "home" && page !== "nowplaying"
 
     readonly property bool onNowPlaying: page === "nowplaying"
 
@@ -63,6 +67,7 @@ Window {
         if (!library || !path) return
         const items = [
             { text: qsTr("Play"), icon: "play", run: () => library.playPath(path) },
+            { text: qsTr("Play next"), icon: "next", run: () => library.playNextPath(path) },
             { text: qsTr("Add to queue"), icon: "queue", run: () => library.enqueuePath(path) },
             { text: library.isLiked(path) ? qsTr("Remove from Liked Songs") : qsTr("Add to Liked Songs"),
               icon: "heart", run: () => library.toggleLike(path) },
@@ -77,14 +82,14 @@ Window {
         contextMenu.openAt(x, y, items)
     }
 
+    function editProfile() { profileDialog.open() }
+
     function closeNowPlaying() {
         if (onNowPlaying)
             page = pageBeforeNowPlaying
     }
 
-    // TEMPORARY development shortcut until the mini player exists:
-    // F2 opens / closes the Now Playing screen. Escape also closes it.
-    Shortcut { sequence: "F2"; onActivated: window.onNowPlaying ? window.closeNowPlaying() : window.navigate("nowplaying") }
+    // Escape leaves the Now Playing screen.
     Shortcut { sequence: "Escape"; enabled: window.onNowPlaying; onActivated: window.closeNowPlaying() }
     Shortcut { sequence: "Ctrl+O"; onActivated: window.addMusicFolder() }
     Shortcut { sequence: "Ctrl+F"; onActivated: { window.navigate("search"); topBar.focusSearch() } }
@@ -123,6 +128,8 @@ Window {
         profileName: window.profileName
         profilePicture: window.profilePicture
         onBackClicked: window.closeNowPlaying()
+        onSettingsClicked: window.navigate("settings")
+        onProfileClicked: window.editProfile()
         onSearchAccepted: if (window.library) window.library.commitSearch(searchText)
         onSearchTextChanged: {
             if (searchText.length > 0 && window.page !== "search" && !window.onNowPlaying)
@@ -143,7 +150,7 @@ Window {
         x: Theme.sidebarWidth
         y: Theme.topBarHeight
         width: parent.width - Theme.sidebarWidth - Theme.windowMarginRight
-        height: parent.height - Theme.topBarHeight - Theme.windowMarginBottom
+        height: parent.height - Theme.topBarHeight - Theme.windowMarginBottom - (window.showMini ? miniPlayer.height + Theme.gutter : 0)
 
         // Each page fades in/out; hidden pages are not drawn and take no input.
         component PageSlot: Item {
@@ -167,8 +174,18 @@ Window {
         }
         PageSlot { name: "library"; LibraryPage { objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player } }
         PageSlot { name: "playlists"; PlaylistsPage { anchors.fill: parent; library: window.library; player: window.player } }
-        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player } }
-        PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent } }
+        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings } }
+        PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent; player: window.player; library: window.library } }
+    }
+
+    MiniPlayer {
+        id: miniPlayer
+        visible: window.showMini
+        x: Theme.sidebarWidth
+        y: parent.height - Theme.windowMarginBottom - height
+        width: parent.width - Theme.sidebarWidth - Theme.windowMarginRight
+        player: window.player
+        onOpenRequested: window.navigate("nowplaying")
     }
 
     // ---- Folder dialog, loaded on demand so a missing Qt module can't stop the app ----
@@ -189,6 +206,7 @@ Window {
     }
 
     ContextMenu { id: contextMenu }
+    ProfileDialog { id: profileDialog; settings: window.settings }
     NamePrompt {
         id: namePrompt
         onAccepted: (text) => {
@@ -203,6 +221,19 @@ Window {
         }
     }
     Toast { id: toast }
+    Connections {
+        target: window.player
+        ignoreUnknownSignals: true
+        function onMessage(text) { toast.show(text) }
+    }
+
+    // After a quiet spell while music plays, fade to the spectrum canvas.
+    InputIdleTracker {
+        id: idleTracker
+        playing: window.player ? window.player.playing : false
+        timeoutSeconds: window.settings ? window.settings.idleSeconds : 20
+    }
+    IdleCanvas { player: window.player; shown: idleTracker.idle }
     Connections {
         target: window.library
         ignoreUnknownSignals: true

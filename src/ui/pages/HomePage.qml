@@ -64,8 +64,15 @@ Item {
             }
             QueuePanel {
                 width: parent.width
-                height: parent.height - info.height - 12
+                height: parent.height - info.height - discover.height - 24 + (discover.visible ? 0 : discover.height + 12)
                 player: root.player
+            }
+            DiscoverCard {
+                id: discover
+                width: parent.width
+                height: visible ? 112 : 0
+                player: root.player
+                library: root.library
             }
         }
     }

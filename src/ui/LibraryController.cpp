@@ -66,6 +66,14 @@ LibraryController::LibraryController(PlayerController* player, const QString& da
             refreshSoon_.start();
         });
         connect(player_, &PlayerController::trackChanged, this, &LibraryController::likesChanged);
+        // Autoplay (and the whole-library shuffle) draws from every song in the library.
+        player_->setLibraryProvider([this]() {
+            QStringList all;
+            for (const LibraryTrack& t : db_->allTracks()) {
+                all << fromDb(t.path);
+            }
+            return all;
+        });
     }
 
     refresh();
@@ -212,7 +220,7 @@ void LibraryController::refresh() {
     playlists_->setRows(std::move(lists));
 
     // "Made for you": local mixes built from the library itself.
-    const auto firstCover = [this](const std::vector<LibraryTrack>& tracks) {
+    const auto firstCover = [](const std::vector<LibraryTrack>& tracks) {
         return tracks.empty() ? QString() : coverUrl(tracks.front().path);
     };
     QVector<QVariantMap> mixes;
@@ -370,6 +378,14 @@ void LibraryController::onScanFinished(int added, int updated, int removed, int 
     emit scanProgressChanged();
     refresh();
 
+    // A running whole-library shuffle picks up new songs (and drops removed ones) without losing its history.
+    if (player_ && (added > 0 || removed > 0)) {
+        const QString key = player_->contextKey();
+        if (key == QLatin1String("library") || key == QLatin1String("autoplay:library")) {
+            player_->refreshContext(key, pathsOf(db_->allTracks()));
+        }
+    }
+
     if (scanAgain_) {
         scanAgain_ = false;
         startScan();
@@ -427,21 +443,19 @@ void LibraryController::clearSearchHistory() {
 
 // ---------------------------------------------------------------- playing
 
-QStringList LibraryController::pathsOf(const std::vector<LibraryTrack>& tracks, bool shuffled) const {
+QStringList LibraryController::pathsOf(const std::vector<LibraryTrack>& tracks) const {
     QStringList paths;
     paths.reserve(static_cast<qsizetype>(tracks.size()));
     for (const LibraryTrack& t : tracks) {
         paths << fromDb(t.path);
     }
-    if (shuffled) {
-        std::shuffle(paths.begin(), paths.end(), *QRandomGenerator::global());
-    }
     return paths;
 }
 
-void LibraryController::playTracks(const std::vector<LibraryTrack>& tracks, bool shuffled) {
+void LibraryController::playTracks(const QString& contextKey, const std::vector<LibraryTrack>& tracks, bool shuffled) {
     if (player_ && !tracks.empty()) {
-        player_->playPaths(pathsOf(tracks, shuffled));
+        // The player shuffles with the context's persistent deck, so "Shuffle" never repeats a song early.
+        player_->playContext(contextKey, pathsOf(tracks), -1, shuffled ? 1 : -1);
     }
 }
 
@@ -451,14 +465,18 @@ void LibraryController::playModelRow(QObject* model, int row) {
         return;
     }
     QStringList paths;
-    for (int i = row; i < records->rowCount(); ++i) {
+    int start = 0;
+    for (int i = 0; i < records->rowCount(); ++i) {
         const QString p = records->rows()[i].value("path").toString();
+        if (i == row) {
+            start = static_cast<int>(paths.size());
+        }
         if (!p.isEmpty()) {
             paths << p;
         }
     }
     if (!paths.isEmpty()) {
-        player_->playPaths(paths);
+        player_->playContext(QStringLiteral("list"), paths, std::min<int>(start, static_cast<int>(paths.size()) - 1), -1);
     }
 }
 
@@ -476,28 +494,42 @@ void LibraryController::enqueuePath(const QString& path) {
 }
 
 void LibraryController::playAlbum(const QString& album, const QString& artist, bool shuffled) {
-    playTracks(db_->tracksOfAlbum(toDb(album), toDb(artist)), shuffled);
+    playTracks(QStringLiteral("album:%1|%2").arg(artist, album), db_->tracksOfAlbum(toDb(album), toDb(artist)), shuffled);
 }
 
 void LibraryController::playArtist(const QString& artist, bool shuffled) {
-    playTracks(db_->tracksOfArtist(toDb(artist)), shuffled);
+    playTracks(QStringLiteral("artist:%1").arg(artist), db_->tracksOfArtist(toDb(artist)), shuffled);
 }
 
 void LibraryController::playPlaylist(qint64 id, bool shuffled) {
-    playTracks(db_->playlistTracks(id), shuffled);
+    playTracks(QStringLiteral("playlist:%1").arg(id), db_->playlistTracks(id), shuffled);
 }
 
 void LibraryController::playLiked(bool shuffled) {
-    playTracks(db_->likedTracks(), shuffled);
+    playTracks(QStringLiteral("liked"), db_->likedTracks(), shuffled);
+}
+
+void LibraryController::playNextPath(const QString& path) {
+    if (player_ && !path.isEmpty()) {
+        player_->playNext(path);
+    }
+}
+
+void LibraryController::playLibraryShuffled() {
+    playTracks(QStringLiteral("library"), db_->allTracks(), true);
+}
+
+int LibraryController::artistSongCount(const QString& artist) const {
+    return static_cast<int>(db_->tracksOfArtist(toDb(artist)).size());
 }
 
 void LibraryController::playMix(const QString& kind) {
     if (kind == QLatin1String("daily")) {
-        playTracks(db_->randomTracks(50), false);
+        playLibraryShuffled();  // the whole library, through its persistent non-repeating deck
     } else if (kind == QLatin1String("mostPlayed")) {
-        playTracks(db_->mostPlayed(50), false);
+        playTracks(QStringLiteral("mix:mostPlayed"), db_->mostPlayed(50), false);
     } else if (kind == QLatin1String("recentlyAdded")) {
-        playTracks(db_->recentlyAdded(50), false);
+        playTracks(QStringLiteral("mix:recentlyAdded"), db_->recentlyAdded(50), false);
     } else if (kind == QLatin1String("liked")) {
         playLiked(false);
     }
@@ -661,11 +693,22 @@ void LibraryController::addToPlaylist(qint64 id, const QString& path) {
     }
     emit message(added ? tr("Added to %1").arg(name) : tr("Already in %1").arg(name));
     refresh();
+    refreshPlaylistContext(id);
 }
 
 void LibraryController::removeFromPlaylist(qint64 id, const QString& path) {
     db_->removeFromPlaylist(id, toDb(path));
     refresh();
+    refreshPlaylistContext(id);
+}
+
+void LibraryController::refreshPlaylistContext(qint64 id) {
+    if (player_) {
+        const QString key = QStringLiteral("playlist:%1").arg(id);
+        if (player_->contextKey() == key) {
+            player_->refreshContext(key, pathsOf(db_->playlistTracks(id)));
+        }
+    }
 }
 
 } // namespace lyric::ui

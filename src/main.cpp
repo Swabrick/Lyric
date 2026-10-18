@@ -8,6 +8,7 @@
 #include "CoverImageProvider.hpp"
 #include "LibraryController.hpp"
 #include "PlayerController.hpp"
+#include "SettingsController.hpp"
 
 #include <QByteArray>
 #include <QDir>
@@ -51,12 +52,18 @@ int main(int argc, char* argv[]) {
     // The library database lives in the user's app-data folder (created if needed).
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(dataDir);
+    // Shuffle decks live beside the library so "no repeats" survives restarts and crashes.
+    player.setShuffleStore(QDir(dataDir).filePath(QStringLiteral("shuffle.sqlite3")));
     lyric::ui::LibraryController library(&player, QDir(dataDir).filePath(QStringLiteral("library.sqlite3")));
+
+    // Created after the library: its constructor registers the library paths used by autoplay.
+    lyric::ui::SettingsController settings(&player, QDir(dataDir).filePath(QStringLiteral("settings.ini")));
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("cover"), new lyric::ui::CoverImageProvider);  // engine owns it
     engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)},
-                                 {QStringLiteral("library"), QVariant::fromValue(&library)}});
+                                 {QStringLiteral("library"), QVariant::fromValue(&library)},
+                                 {QStringLiteral("settings"), QVariant::fromValue(&settings)}});
 
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,

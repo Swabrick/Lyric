@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import QtQuick.Window
+import Lyric.UI
 
 // The big "now playing" card of the Home screen: artwork, title and artist,
 // transport controls, progress, synced lyrics, volume - on a soft glow tinted
@@ -281,6 +282,22 @@ Item {
         height: Math.max(148 * root.u, Math.min(root.height - 362 * root.u - 64 * root.u, 320 * root.u))
         player: root.player
         u: root.u
+    }
+
+    // ---- A live spectrum strip along the bottom edge ----
+    SpectrumItem {
+        x: 29 * root.u
+        width: root.width - 58 * root.u - 150
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 14 * root.u
+        height: 40 * root.u
+        source: root.player
+        active: root.visible && root.player && root.player.playing
+        style: "strip"
+        barCount: Math.max(24, Math.round(width / 5))
+        colorLow: Qt.rgba(root.shownAccent.r, root.shownAccent.g, root.shownAccent.b, 0.7)
+        colorHigh: Theme.accentBright
+        opacity: 0.8
     }
 
     // ---- Volume ----

@@ -8,6 +8,7 @@
 #include <QUrl>
 #include <QVariantList>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -17,6 +18,8 @@
 #include "QueueModel.hpp"
 
 #include "Lyric/core/AudioEngine.hpp"
+#include "Lyric/core/ContextDeck.hpp"
+#include "Lyric/core/QueueFeeder.hpp"
 #include "Lyric/core/MediaMetadata.hpp"
 #include "Lyric/core/TrackAnalysisCache.hpp"
 
@@ -63,6 +66,13 @@ class PlayerController : public QObject {
     Q_PROPERTY(int lyricIndex READ lyricIndex NOTIFY lyricIndexChanged)  // -1 = none highlighted
     Q_PROPERTY(lyric::ui::QueueModel* queue READ queue CONSTANT)
 
+    // ---- Play modes ----
+    Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
+    Q_PROPERTY(QString repeat READ repeat WRITE setRepeat NOTIFY repeatChanged)  // off | all | one
+    Q_PROPERTY(bool autoplay READ autoplay WRITE setAutoplay NOTIFY autoplayChanged)
+    Q_PROPERTY(QString contextKey READ contextKey NOTIFY deckChanged)
+    Q_PROPERTY(QString deckSummary READ deckSummary NOTIFY deckChanged)  // "12 of 480 left in this shuffle", or empty
+
     // ---- Something went wrong with the last request (empty when fine) ----
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
 
@@ -102,6 +112,25 @@ public:
     QueueModel* queue() const { return queue_; }
     QString notice() const { return notice_; }
 
+    bool shuffle() const { return shuffle_; }
+    void setShuffle(bool on);
+    QString repeat() const;
+    void setRepeat(const QString& mode);
+    bool autoplay() const { return autoplay_; }
+    void setAutoplay(bool on);
+    QString contextKey() const;
+    QString deckSummary() const { return deckSummary_; }
+
+    /// Where the shuffle decks are kept (SQLite). Without it decks live in
+    /// memory only. Call before anything is played.
+    void setShuffleStore(const QString& dbPath);
+
+    /// Supplies every library path, for autoplay and the whole-library deck.
+    void setLibraryProvider(std::function<QStringList()> provider);
+
+    /// How many tracks are kept queued ahead of the audible one.
+    static constexpr std::size_t kLookahead = 6;
+
     /// Direct access for tests and for wiring other engine controls (EQ, ...).
     lyric::core::AudioEngine& engine() { return *engine_; }
 
@@ -126,6 +155,27 @@ public slots:
     void playQueueRow(int row);
     void clearNotice();
 
+    /// Plays `paths[startRow]` now and keeps feeding the queue from this
+    /// context (an album, a playlist, the whole library...). `key` names the
+    /// context so a shuffled deck is remembered per context. `shuffleMode`:
+    /// -1 keeps the player's shuffle setting, 0 turns shuffle off, 1 turns it
+    /// on. `startRow` -1 lets the player choose (the first track, or a draw).
+    void playContext(const QString& key, const QStringList& paths, int startRow, int shuffleMode);
+
+    /// Queue editing for the "Up Next" list (row 0 is the playing track).
+    /// Only rows flagged `editable` can change; others are about to start.
+    bool removeQueueRow(int row);
+    bool moveQueueRow(int from, int to);
+    /// Makes `path` the next track that can still be changed.
+    void playNext(const QString& path);
+
+    /// "Reset play history": the current shuffled context starts over.
+    void resetShuffleHistory();
+
+    /// The songs of context `key` changed (rescan, playlist edit): a shuffled
+    /// deck gets the new songs in random unplayed slots, history untouched.
+    void refreshContext(const QString& key, const QStringList& paths);
+
     /// Runs one poll of the engine immediately (the timer does this ~60x/s).
     void refresh();
 
@@ -140,6 +190,12 @@ signals:
     void analysisChanged();
     void lyricIndexChanged();
     void noticeChanged();
+    void shuffleChanged();
+    void repeatChanged();
+    void autoplayChanged();
+    void deckChanged();
+    /// A short message for a toast.
+    void message(const QString& text);
 
 private:
     struct Meta {
@@ -158,8 +214,19 @@ private:
     void pollAnalysis();
     void setState(const QString& state);
     void setNotice(const QString& text);
+    void topUp();
+    void rebuildQueue();
+    void updateDeckSummary();
+    void installFeeder(std::unique_ptr<lyric::core::ContextDeck> deck);
+    int editableIndex(int row) const;
 
     std::unique_ptr<lyric::core::AudioEngine> engine_;
+    std::unique_ptr<lyric::core::ContextDeck> deck_;
+    std::unique_ptr<lyric::core::QueueFeeder> feeder_;
+    std::function<QStringList()> libraryProvider_;
+    bool shuffle_ = false;
+    bool autoplay_ = false;
+    QString deckSummary_;
     std::shared_ptr<lyric::core::TrackAnalysisCache> analysis_;
     QTimer timer_;
 

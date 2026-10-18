@@ -56,6 +56,19 @@ set(LYRIC_UI_QML
     pages/PlaylistsPage.qml
     pages/SettingsPage.qml
     pages/NowPlayingPage.qml
+    IdleCanvas.qml
+    MiniPlayer.qml
+    ToggleSwitch.qml
+    SegmentedControl.qml
+    EqSlider.qml
+    SettingsSection.qml
+    SettingsRow.qml
+    ProfileDialog.qml
+    PicturePicker.qml
+    Slider01.qml
+    DiscoverCard.qml
+    ModeButton.qml
+    QueueRow.qml
 )
 set(LYRIC_UI_RESOURCES
     fonts/Inter-Light.ttf
@@ -99,6 +112,12 @@ target_sources(lyric PRIVATE
     "${LYRIC_UI_DIR}/RecordListModel.cpp"
     "${LYRIC_UI_DIR}/LibraryController.hpp"
     "${LYRIC_UI_DIR}/LibraryController.cpp"
+    "${LYRIC_UI_DIR}/SettingsController.hpp"
+    "${LYRIC_UI_DIR}/SettingsController.cpp"
+    "${LYRIC_UI_DIR}/SpectrumItem.hpp"
+    "${LYRIC_UI_DIR}/SpectrumItem.cpp"
+    "${LYRIC_UI_DIR}/InputIdleTracker.hpp"
+    "${LYRIC_UI_DIR}/InputIdleTracker.cpp"
 )
 target_include_directories(lyric PRIVATE "${LYRIC_UI_DIR}")
 

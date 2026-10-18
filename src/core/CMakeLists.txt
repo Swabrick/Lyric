@@ -28,6 +28,9 @@ add_library(lyric_core STATIC
     TrackIdentity.cpp
     ShuffleDatabase.cpp
     ShuffleEngine.cpp
+    ContextDeck.cpp
+    QueueFeeder.cpp
+    SettingsStore.cpp
     ${CMAKE_SOURCE_DIR}/third_party/miniaudio/miniaudio_impl.cpp
 )
 

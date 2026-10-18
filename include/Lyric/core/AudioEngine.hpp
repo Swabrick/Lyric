@@ -8,6 +8,7 @@
 #include "Lyric/core/TrackAnalysisCache.hpp"
 #include "Lyric/core/TransitionPlanner.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -108,6 +109,21 @@ public:
     /// Removes every not-yet-started track from the queue. Does not
     /// affect whatever is currently playing or already-started crossfade.
     void clearQueue();
+
+    // ---- Queue editing (only the not-yet-started queue; see upcomingPaths()) ----
+
+    /// Removes the queued track at `index` (0 = the first track still waiting
+    /// in queuedPaths()). Tracks the engine has already mixed in ahead of the
+    /// speakers cannot be edited. Returns false if `index` is out of range.
+    bool removeQueued(std::size_t index);
+
+    /// Moves the queued track at `from` so it ends up at index `to` (both
+    /// indices into queuedPaths()). Returns false if either is out of range.
+    bool moveQueued(std::size_t from, std::size_t to);
+
+    /// Inserts `path` into the waiting queue at `index` (clamped to the end);
+    /// index 0 makes it the next track that has not yet been mixed.
+    void insertQueued(std::size_t index, const std::string& path);
 
     /// Starts playback: opens the output device and begins working
     /// through the queue on a dedicated engine thread. Returns false if
@@ -221,9 +237,17 @@ public:
     /// `frames` should be at most 16384. Returns the number of real frames.
     std::size_t copyRecentAudio(float* mono, std::size_t frames) const;
 
-    // ---- DSP controls - thin pass-throughs to the internal chain ----
+    // ---- DSP controls ----
+    // Safe to call from the UI thread at any time (e.g. while dragging a
+    // slider): the new value is stored atomically and picked up by the engine
+    // thread, which is the only thread that touches the filters.
+
+    /// Gain of EQ band 0..9 in dB (out-of-range bands are ignored).
     void setEqBandGain(int bandIndex, double gainDb);
     void setBs2bPreset(BS2B::Preset preset);
+    /// Headphone crossfeed on/off (stereo only). On by default.
+    void setBs2bEnabled(bool enabled);
+    bool bs2bEnabled() const { return bs2bEnabled_.load(std::memory_order_relaxed); }
 
 private:
     void runEngineThread();
@@ -278,6 +302,12 @@ private:
     std::function<void(const std::string&)> transitionLogger_;
     double firstTrackStartOffsetSeconds_ = 0.0;
     std::shared_ptr<TrackAnalysisCache> sharedAnalysisCache_;
+
+    // DSP changes requested by other threads, applied by the engine thread.
+    std::array<std::atomic<double>, Equalizer::kBandCount> eqTargetDb_{};
+    std::atomic<std::uint32_t> eqDirtyMask_{0};
+    std::atomic<int> bs2bPresetRequest_{-1};  // -1 = none, else a BS2B::Preset
+    std::atomic<bool> bs2bEnabled_{true};
 
     Equalizer eq_;
     BS2B bs2b_;

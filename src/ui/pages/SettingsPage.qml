@@ -8,6 +8,7 @@ PageFrame {
 
     property var library
     property var player
+    property var settings
     title: qsTr("Settings")
     hasSide: false
 
@@ -124,6 +125,191 @@ PageFrame {
                 color: Theme.textTertiary
                 font.family: Theme.fontFamily
                 font.pixelSize: 12
+            }
+
+            Item { width: 1; height: 6 }
+
+            // ---- Playing ----
+            SettingsSection {
+                title: qsTr("Playing")
+                visible: page.player !== undefined && page.player !== null
+                SettingsRow {
+                    label: qsTr("Shuffle")
+                    hint: page.player && page.player.deckSummary.length > 0 ? page.player.deckSummary : qsTr("Songs don't repeat until the whole list has played, even after a restart.")
+                    ToggleSwitch { checked: page.player ? page.player.shuffle : false; onToggled: (on) => page.player.shuffle = on }
+                }
+                SettingsRow {
+                    label: qsTr("Repeat")
+                    SegmentedControl {
+                        options: [{ value: "off", text: qsTr("Off") }, { value: "all", text: qsTr("All") }, { value: "one", text: qsTr("One") }]
+                        current: page.player ? page.player.repeat : "off"
+                        onPicked: (v) => page.player.repeat = v
+                    }
+                }
+                SettingsRow {
+                    label: qsTr("Autoplay")
+                    hint: qsTr("When an album or playlist ends, carry on with a shuffle of your whole library.")
+                    ToggleSwitch { checked: page.player ? page.player.autoplay : false; onToggled: (on) => page.player.autoplay = on }
+                }
+                SettingsRow {
+                    label: qsTr("Reset play history")
+                    hint: qsTr("Starts the current shuffle over, so every song can play again.")
+                    PillButton { text: qsTr("Reset"); onClicked: page.player.resetShuffleHistory() }
+                }
+            }
+
+            // ---- Transitions ----
+            SettingsSection {
+                title: qsTr("Transitions")
+                subtitle: qsTr("How one song flows into the next.")
+                visible: page.settings !== undefined && page.settings !== null
+                SettingsRow {
+                    label: qsTr("Mode")
+                    hint: page.settings && page.settings.transitionMode === "smart"
+                          ? qsTr("Smart analyses each song (the first one waits a moment), matches loudness and lines up beats.")
+                          : qsTr("Simple: a plain equal-power crossfade.")
+                    SegmentedControl {
+                        options: [{ value: "simple", text: qsTr("Simple") }, { value: "smart", text: qsTr("Smart") }]
+                        current: page.settings ? page.settings.transitionMode : "simple"
+                        onPicked: (v) => page.settings.transitionMode = v
+                    }
+                }
+                SettingsRow {
+                    label: qsTr("Crossfade length")
+                    Row {
+                        spacing: 10
+                        Slider01 {
+                            width: 150
+                            value: page.settings ? page.settings.crossfadeSeconds / 12 : 0
+                            onMoved: (v) => page.settings.crossfadeSeconds = Math.round(v * 12 * 2) / 2
+                        }
+                        Text {
+                            width: 44
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: page.settings ? (page.settings.crossfadeSeconds === 0 ? qsTr("Off") : page.settings.crossfadeSeconds.toFixed(1) + " s") : ""
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+                SettingsRow {
+                    label: qsTr("Match loudness")
+                    hint: qsTr("Brings songs to the same loudness (EBU R128). Smart mode only.")
+                    enabled: page.settings && page.settings.transitionMode === "smart"
+                    opacity: enabled ? 1 : 0.45
+                    ToggleSwitch { checked: page.settings ? page.settings.loudnessMatching : false; onToggled: (on) => page.settings.loudnessMatching = on }
+                }
+                SettingsRow {
+                    label: qsTr("Target loudness")
+                    enabled: page.settings && page.settings.transitionMode === "smart" && page.settings.loudnessMatching
+                    opacity: enabled ? 1 : 0.45
+                    Row {
+                        spacing: 10
+                        Slider01 {
+                            width: 150
+                            value: page.settings ? (page.settings.targetLufs + 30) / 22 : 0
+                            onMoved: (v) => page.settings.targetLufs = Math.round(-30 + v * 22)
+                        }
+                        Text {
+                            width: 56
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: page.settings ? page.settings.targetLufs.toFixed(0) + " LUFS" : ""
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+                SettingsRow {
+                    label: qsTr("Beat-matched fades")
+                    hint: qsTr("When two songs have the same tempo the fade starts on a beat. Smart mode only.")
+                    enabled: page.settings && page.settings.transitionMode === "smart"
+                    opacity: enabled ? 1 : 0.45
+                    ToggleSwitch { checked: page.settings ? page.settings.beatSync : false; onToggled: (on) => page.settings.beatSync = on }
+                }
+            }
+
+            // ---- Equalizer ----
+            SettingsSection {
+                id: eqSection
+                title: qsTr("Equalizer")
+                visible: page.settings !== undefined && page.settings !== null
+                SettingsRow {
+                    label: qsTr("Enabled")
+                    hint: page.settings ? qsTr("Preset: %1").arg(page.settings.eqPreset) : ""
+                    ToggleSwitch { checked: page.settings ? page.settings.eqEnabled : false; onToggled: (on) => page.settings.eqEnabled = on }
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 6
+                    Repeater {
+                        model: page.settings ? page.settings.eqPresetNames : []
+                        delegate: Chip {
+                            required property string modelData
+                            text: modelData
+                            selected: page.settings && page.settings.eqPreset === modelData
+                            onClicked: page.settings.applyEqPreset(modelData)
+                        }
+                    }
+                }
+                Item { width: 1; height: 8 }
+                Row {
+                    id: eqBands
+                    width: parent.width
+                    opacity: page.settings && page.settings.eqEnabled ? 1 : 0.45
+                    Repeater {
+                        model: 10
+                        delegate: EqSlider {
+                            required property int index
+                            width: eqBands.width / 10
+                            value: page.settings ? page.settings.eqGains[index] : 0
+                            label: page.settings ? page.settings.eqBandLabels[index] : ""
+                            onMoved: (db) => page.settings.setEqGain(index, db)
+                        }
+                    }
+                }
+            }
+
+            // ---- Headphones ----
+            SettingsSection {
+                title: qsTr("Headphones")
+                visible: page.settings !== undefined && page.settings !== null
+                SettingsRow {
+                    label: qsTr("Crossfeed (Bauer BS2B)")
+                    hint: qsTr("Blends a little of each ear into the other, which is less tiring on headphones. Leave off for speakers.")
+                    SegmentedControl {
+                        options: [{ value: "off", text: qsTr("Off") }, { value: "weak", text: qsTr("Weak") }, { value: "normal", text: qsTr("Normal") }, { value: "strong", text: qsTr("Strong") }]
+                        current: page.settings ? page.settings.crossfeed : "off"
+                        onPicked: (v) => page.settings.crossfeed = v
+                    }
+                }
+            }
+
+            // ---- Idle screen ----
+            SettingsSection {
+                title: qsTr("Idle screen")
+                visible: page.settings !== undefined && page.settings !== null
+                SettingsRow {
+                    label: qsTr("Show the spectrum after")
+                    hint: qsTr("While music plays and you haven't touched anything.")
+                    SegmentedControl {
+                        options: [{ value: "0", text: qsTr("Never") }, { value: "10", text: "10 s" }, { value: "20", text: "20 s" }, { value: "60", text: "1 min" }, { value: "180", text: "3 min" }]
+                        current: page.settings ? String(page.settings.idleSeconds) : "20"
+                        onPicked: (v) => page.settings.idleSeconds = Number(v)
+                    }
+                }
+            }
+
+            // ---- Profile ----
+            SettingsSection {
+                title: qsTr("Profile")
+                visible: page.settings !== undefined && page.settings !== null
+                SettingsRow {
+                    label: page.settings && page.settings.profileName.length > 0 ? page.settings.profileName : qsTr("No name set")
+                    hint: qsTr("Shown in the top corner. Stays on this computer.")
+                    PillButton { text: qsTr("Edit"); icon: "person"; onClicked: App.editProfile() }
+                }
             }
         }
     }

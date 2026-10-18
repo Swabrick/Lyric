@@ -26,6 +26,12 @@ add_executable(lyric_tests
     core/TrackIdentityTest.cpp
     core/ShuffleDatabaseTest.cpp
     core/ShuffleEngineTest.cpp
+    core/ContextDeckTest.cpp
+    core/QueueFeederTest.cpp
+    core/SettingsStoreTest.cpp
+    core/IdleTimerTest.cpp
+    core/AudioEngineQueueEditTest.cpp
+    core/AudioEngineDspControlTest.cpp
     video/PlaybackStateStoreTest.cpp
     series/FilenameParserTest.cpp
     series/SeriesCatalogueTest.cpp
@@ -33,6 +39,7 @@ add_executable(lyric_tests
     series/MediaProbeTest.cpp
     visual/KMeansTest.cpp
     visual/SpectrumAnalyzerTest.cpp
+    visual/BarResamplerTest.cpp
 )
 
 target_link_libraries(lyric_tests

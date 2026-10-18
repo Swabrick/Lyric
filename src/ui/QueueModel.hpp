@@ -21,6 +21,7 @@ public:
         DurationTextRole,
         CoverRole,
         CurrentRole,
+        EditableRole,
     };
 
     struct Item {
@@ -29,6 +30,7 @@ public:
         double durationSeconds = 0.0;
         QUrl cover;
         bool current = false;
+        bool editable = false;  ///< waiting in the queue, so it can be removed or moved
     };
 
     explicit QueueModel(QObject* parent = nullptr);

@@ -24,19 +24,44 @@ Window {
     property var library: null         // LibraryController (C++)
     property var playlists: null
     property var settings: null         // SettingsController (C++)
+    property var video: null            // VideoController (C++)
+    property var series: null           // SeriesController (C++)
+    property var glass: null            // GlassController (C++)
+
+    // Translucent surfaces while a Mica / Acrylic window material is active.
+    Binding { target: Theme; property: "glass"; value: window.glass ? window.glass.active : false }
     readonly property string profileName: settings ? settings.profileName : ""
     readonly property url profilePicture: settings ? settings.profilePicture : ""
 
     // The slim player bar shows on every screen that doesn't already have full controls.
-    readonly property bool showMini: player !== null && player.hasTrack && page !== "home" && page !== "nowplaying"
+    readonly property bool showMini: player !== null && player.hasTrack && page !== "home" && page !== "nowplaying" && page !== "video"
 
     readonly property bool onNowPlaying: page === "nowplaying"
+    readonly property bool inVideoPage: page === "video"
+    property string pageBeforeVideo: "library"
+    readonly property bool fullscreen: visibility === Window.FullScreen
+
+    function toggleFullscreen() {
+        visibility = fullscreen ? Window.Windowed : Window.FullScreen
+    }
+
+    // Leaves the video screen: the video is saved ("continue watching") and closed.
+    function closeVideo() {
+        if (video)
+            video.close()
+        if (fullscreen)
+            visibility = Window.Windowed
+        if (inVideoPage)
+            page = pageBeforeVideo
+    }
 
     function navigate(target) {
         if (target === page)
             return
         if (target === "nowplaying")
             pageBeforeNowPlaying = page
+        if (target === "video")
+            pageBeforeVideo = onNowPlaying ? pageBeforeNowPlaying : page
         page = target
     }
 
@@ -56,7 +81,18 @@ Window {
         namePrompt.ask(qsTr("New playlist"), "")
     }
 
+    // Which list the folder dialog adds to.
+    property string pickerTarget: "music"
+
+    function addSeriesFolder() {
+        pickerTarget = "series"
+        pickerLoader.active = true
+        if (pickerLoader.status === Loader.Ready)
+            pickerLoader.item.open()
+    }
+
     function addMusicFolder() {
+        pickerTarget = "music"
         pickerLoader.active = true
         if (pickerLoader.status === Loader.Ready)
             pickerLoader.item.open()
@@ -105,6 +141,7 @@ Window {
 
     Sidebar {
         id: sidebar
+        visible: !window.inVideoPage
         x: 0
         y: 0
         width: Theme.sidebarWidth
@@ -120,6 +157,7 @@ Window {
     TopBar {
         id: topBar
         objectName: "topBar"
+        visible: !window.inVideoPage
         x: Theme.sidebarWidth
         y: 0
         width: parent.width - Theme.sidebarWidth - Theme.windowMarginRight
@@ -147,10 +185,11 @@ Window {
 
     Item {
         id: pageArea
-        x: Theme.sidebarWidth
-        y: Theme.topBarHeight
-        width: parent.width - Theme.sidebarWidth - Theme.windowMarginRight
-        height: parent.height - Theme.topBarHeight - Theme.windowMarginBottom - (window.showMini ? miniPlayer.height + Theme.gutter : 0)
+        // The video screen covers the whole window (no sidebar or top bar).
+        x: window.inVideoPage ? 0 : Theme.sidebarWidth
+        y: window.inVideoPage ? 0 : Theme.topBarHeight
+        width: window.inVideoPage ? parent.width : parent.width - Theme.sidebarWidth - Theme.windowMarginRight
+        height: window.inVideoPage ? parent.height : parent.height - Theme.topBarHeight - Theme.windowMarginBottom - (window.showMini ? miniPlayer.height + Theme.gutter : 0)
 
         // Each page fades in/out; hidden pages are not drawn and take no input.
         component PageSlot: Item {
@@ -172,10 +211,22 @@ Window {
                 onSearchRequested: (text) => topBar.searchText = text
             }
         }
-        PageSlot { name: "library"; LibraryPage { objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player } }
+        PageSlot { name: "library"; LibraryPage { objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player; series: window.series; video: window.video } }
         PageSlot { name: "playlists"; PlaylistsPage { anchors.fill: parent; library: window.library; player: window.player } }
-        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings } }
-        PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent; player: window.player; library: window.library } }
+        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; glass: window.glass } }
+        PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent; player: window.player; library: window.library; blur: window.glass ? window.glass.blurAvailable : false } }
+        PageSlot {
+            name: "video"
+            VideoPage {
+                anchors.fill: parent
+                video: window.video
+                mainWindow: window
+                fullscreen: window.fullscreen
+                shown: window.inVideoPage && window.visible
+                onBackRequested: window.closeVideo()
+                onFullscreenToggled: window.toggleFullscreen()
+            }
+        }
     }
 
     MiniPlayer {
@@ -202,7 +253,13 @@ Window {
     Connections {
         target: pickerLoader.item
         ignoreUnknownSignals: true
-        function onChosen(folder) { if (window.library) window.library.addFolder(folder) }
+        function onChosen(folder) {
+            if (window.pickerTarget === "series") {
+                if (window.series) window.series.addFolder(folder)
+            } else if (window.library) {
+                window.library.addFolder(folder)
+            }
+        }
     }
 
     ContextMenu { id: contextMenu }
@@ -227,6 +284,32 @@ Window {
         function onMessage(text) { toast.show(text) }
     }
 
+    // Video and music take turns; a started video opens the video screen.
+    Connections {
+        target: window.video
+        ignoreUnknownSignals: true
+        function onStarted(path) {
+            if (window.player && window.player.playing)
+                window.player.pause()
+            window.navigate("video")
+        }
+        function onEnded() { window.closeVideo() }
+        function onMessage(text) { toast.show(text) }
+    }
+    Connections {
+        target: window.player
+        ignoreUnknownSignals: true
+        function onStateChanged() {
+            if (window.player.playing && window.video && window.video.playing)
+                window.video.pause()
+        }
+    }
+    Connections {
+        target: window.series
+        ignoreUnknownSignals: true
+        function onMessage(text) { toast.show(text) }
+    }
+
     // After a quiet spell while music plays, fade to the spectrum canvas.
     InputIdleTracker {
         id: idleTracker
@@ -245,9 +328,16 @@ Window {
         id: dropArea
         anchors.fill: parent
         onDropped: (drop) => {
-            if (drop.hasUrls && window.player) {
-                window.player.playFiles(drop.urls)
-                drop.accept()
+            if (drop.hasUrls) {
+                const videoPattern = /\.(mkv|mp4|m4v|avi|mov|webm|wmv|flv|ts|mpg|mpeg)$/i
+                const first = drop.urls[0].toString()
+                if (window.video && videoPattern.test(first)) {
+                    window.video.openUrl(drop.urls[0])
+                    drop.accept()
+                } else if (window.player) {
+                    window.player.playFiles(drop.urls)
+                    drop.accept()
+                }
             }
         }
     }

@@ -66,10 +66,21 @@ set(LYRIC_UI_QML
     ProfileDialog.qml
     PicturePicker.qml
     Slider01.qml
+    VideoPage.qml
+    VideoOverlay.qml
+    VideoMenu.qml
+    SeriesPanel.qml
+    EpisodeRow.qml
+    ContinueCard.qml
     DiscoverCard.qml
     ModeButton.qml
     QueueRow.qml
 )
+# The artwork blur needs QtQuick.Effects (MultiEffect), which exists from Qt 6.5; on older Qt the file is left out
+# and the QML falls back to the plain glow (see GlassController::blurAvailable).
+if(Qt6_VERSION VERSION_GREATER_EQUAL 6.5)
+    list(APPEND LYRIC_UI_QML ArtworkBlur.qml)
+endif()
 set(LYRIC_UI_RESOURCES
     fonts/Inter-Light.ttf
     fonts/Inter-Regular.ttf
@@ -118,6 +129,15 @@ target_sources(lyric PRIVATE
     "${LYRIC_UI_DIR}/SpectrumItem.cpp"
     "${LYRIC_UI_DIR}/InputIdleTracker.hpp"
     "${LYRIC_UI_DIR}/InputIdleTracker.cpp"
+    "${LYRIC_UI_DIR}/VideoController.hpp"
+    "${LYRIC_UI_DIR}/VideoController.cpp"
+    "${LYRIC_UI_DIR}/VideoSurface.hpp"
+    "${LYRIC_UI_DIR}/VideoSurface.cpp"
+    "${LYRIC_UI_DIR}/SeriesController.hpp"
+    "${LYRIC_UI_DIR}/SeriesController.cpp"
+    "${LYRIC_UI_DIR}/GlassPolicy.hpp"
+    "${LYRIC_UI_DIR}/GlassController.hpp"
+    "${LYRIC_UI_DIR}/GlassController.cpp"
 )
 target_include_directories(lyric PRIVATE "${LYRIC_UI_DIR}")
 

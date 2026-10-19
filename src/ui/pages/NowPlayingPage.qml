@@ -10,6 +10,7 @@ Item {
     property var player
     property var library
     property bool showLyrics: true
+    property bool blur: false           // soft artwork blur backdrop (Qt 6.5+, see ArtworkBlur.qml)
 
     readonly property bool hasTrack: player ? player.hasTrack : false
     readonly property bool hasPalette: player ? player.hasPalette : false
@@ -45,8 +46,22 @@ Item {
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 cache: false
-                opacity: status === Image.Ready ? 0.85 : 0
+                opacity: status === Image.Ready ? (root.blur ? 0.0 : 0.85) : 0
                 Behavior on opacity { NumberAnimation { duration: 400 } }
+            }
+            // With Qt 6.5+ the artwork is shown as a soft blur instead of a hard crop.
+            Loader {
+                id: blurLoader
+                anchors.fill: parent
+                active: root.blur
+                source: "ArtworkBlur.qml"
+                opacity: 0.9
+            }
+            Binding {
+                target: blurLoader.item
+                property: "source"
+                value: root.player && root.player.coverUrl.toString().length > 0 ? root.player.coverUrl + "?round=0" : ""
+                when: blurLoader.item !== null
             }
             Rectangle {
                 anchors.fill: parent

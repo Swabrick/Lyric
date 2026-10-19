@@ -1,6 +1,10 @@
 #pragma once
 
+#include "Lyric/video/IVideoBackend.hpp"
+
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace lyric::video {
 
@@ -20,57 +24,48 @@ namespace lyric::video {
 /// many real-world Qt+mpv players - at the cost of the video surface
 /// being a separate native child window rather than a Qt Quick item that
 /// can have shader effects applied to it.
-class MpvPlayer {
+class MpvPlayer : public IVideoBackend {
 public:
     MpvPlayer();
-    ~MpvPlayer();
-
+    ~MpvPlayer() override;
     MpvPlayer(const MpvPlayer&) = delete;
     MpvPlayer& operator=(const MpvPlayer&) = delete;
 
-    /// Creates the underlying mpv instance and attaches it to render into
-    /// the native window identified by `windowHandle` (an HWND on
-    /// Windows, passed as void* to keep this header platform-neutral).
-    /// Must be called exactly once, before any other method. Returns
-    /// false on failure.
-    bool initialize(void* windowHandle);
+    /// An mpv option (e.g. "vo" = "null") to apply in initialize(), before
+    /// mpv starts. Used by tests to run without a screen or sound device.
+    void setInitOption(const std::string& name, const std::string& value);
 
-    /// Queues a file for playback, replacing whatever was playing.
-    /// Returns false if mpv rejects the command outright - the file
-    /// itself may still fail to open asynchronously, so check position()/
-    /// duration() after a few processEvents() calls to confirm playback
-    /// actually started.
-    bool loadFile(const std::string& path);
+    bool initialize(void* windowHandle) override;
+    bool loadFile(const std::string& path) override;
+    void stop() override;
+    void play() override;
+    void pause() override;
+    void togglePause() override;
+    void seek(double seconds, bool relative = true) override;
+    void setVolume(double volumePercent) override;
 
-    void play();
-    void pause();
-    void togglePause();
+    double position() const override;
+    double duration() const override;
+    bool isPaused() const override;
+    std::string hwdecCurrent() const override;
 
-    /// Seeks to an absolute position (seconds) if `relative` is false, or
-    /// forward/backward by `seconds` if `relative` is true.
-    void seek(double seconds, bool relative = true);
+    std::vector<VideoTrack> tracks() const override;
+    void setAudioTrack(int id) override;
+    void setSubtitleTrack(int id) override;
+    int audioTrack() const override;
+    int subtitleTrack() const override;
+    double subtitleDelay() const override;
+    void setSubtitleDelay(double seconds) override;
+    VideoInfo videoInfo() const override;
 
-    /// 0-100, where 100 is the file's original volume.
-    void setVolume(double volumePercent);
-
-    double position() const; // seconds into the current file
-    double duration() const; // total seconds, or 0 if unknown
-    bool isPaused() const;
-
-    /// Which hardware decoder mpv actually ended up using (e.g.
-    /// "d3d11va"), or an empty string if decoding in software. Useful for
-    /// confirming hardware acceleration is genuinely active.
-    std::string hwdecCurrent() const;
-
-    /// Must be called periodically (e.g. once per frame/timer tick, or in
-    /// a message loop) so mpv can process its internal event queue. Not
-    /// optional - mpv's documentation requires this even if the caller
-    /// doesn't care about any specific event.
-    void processEvents();
+    bool endOfFile() const override;
+    std::string lastError() const override;
+    void processEvents() override;
 
 private:
     struct Impl;
     Impl* impl_;
+    std::vector<std::pair<std::string, std::string>> initOptions_;
 };
 
 } // namespace lyric::video

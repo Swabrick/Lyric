@@ -6,6 +6,7 @@ add_library(lyric_series STATIC
     SeriesCatalogue.cpp
     MediaProbe.cpp
     QualityAnalyzer.cpp
+    SeriesLibrary.cpp
 )
 
 target_include_directories(lyric_series

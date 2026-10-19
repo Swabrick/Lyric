@@ -36,6 +36,7 @@ class SettingsController : public QObject {
 
     // ---- Interface ----
     Q_PROPERTY(double idleSeconds READ idleSeconds WRITE setIdleSeconds NOTIFY changed)  // 0 = never
+    Q_PROPERTY(QString windowMaterial READ windowMaterial WRITE setWindowMaterial NOTIFY changed)  // solid | mica | acrylic
     Q_PROPERTY(QString profileName READ profileName WRITE setProfileName NOTIFY changed)
     Q_PROPERTY(QUrl profilePicture READ profilePicture WRITE setProfilePicture NOTIFY changed)
 
@@ -66,6 +67,8 @@ public:
 
     double idleSeconds() const { return idleSeconds_; }
     void setIdleSeconds(double seconds);
+    QString windowMaterial() const { return windowMaterial_; }
+    void setWindowMaterial(const QString& material);
     QString profileName() const { return profileName_; }
     void setProfileName(const QString& name);
     QUrl profilePicture() const { return profilePicture_; }
@@ -105,6 +108,7 @@ private:
     double targetLufs_ = -16.0;
     bool beatSync_ = true;
     double idleSeconds_ = 20.0;
+    QString windowMaterial_ = QStringLiteral("solid");
     QString profileName_;
     QUrl profilePicture_;
 };

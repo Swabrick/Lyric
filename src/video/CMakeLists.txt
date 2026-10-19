@@ -5,6 +5,7 @@
 add_library(lyric_video STATIC
     MpvPlayer.cpp
     PlaybackStateStore.cpp
+    VideoSession.cpp
 )
 
 target_include_directories(lyric_video

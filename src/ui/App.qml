@@ -14,4 +14,5 @@ QtObject {
     function navigate(page) { if (host) host.navigate(page) }
     function openPlaylist(id) { if (host) host.openPlaylist(id) }
     function editProfile() { if (host) host.editProfile() }
+    function addSeriesFolder() { if (host) host.addSeriesFolder() }
 }

@@ -9,6 +9,8 @@ PageFrame {
 
     property var library
     property var player
+    property var series
+    property var video
     property string filter: "overview"
 
     readonly property bool detailOpen: library ? (library.detailKind === "album" || library.detailKind === "artist") : false
@@ -215,13 +217,13 @@ PageFrame {
         }
     }
 
-    // ---- Series (the series catalogue is a later screen) ----
-    EmptyState {
-        anchors.centerIn: parent
+    // ---- Series: shows, seasons and episodes from your video folders ----
+    SeriesPanel {
+        objectName: "seriesPanel"
+        anchors.fill: parent
         visible: !page.detailOpen && page.filter === "series"
-        icon: "playlists"
-        title: qsTr("Series")
-        message: qsTr("Episodes grouped by show and season, with missing-episode detection, will appear here.")
+        series: page.series
+        video: page.video
     }
 
     sidePanels: [

@@ -9,6 +9,7 @@ PageFrame {
     property var library
     property var player
     property var settings
+    property var glass
     title: qsTr("Settings")
     hasSide: false
 
@@ -297,6 +298,24 @@ PageFrame {
                         options: [{ value: "0", text: qsTr("Never") }, { value: "10", text: "10 s" }, { value: "20", text: "20 s" }, { value: "60", text: "1 min" }, { value: "180", text: "3 min" }]
                         current: page.settings ? String(page.settings.idleSeconds) : "20"
                         onPicked: (v) => page.settings.idleSeconds = Number(v)
+                    }
+                }
+            }
+
+            // ---- Window material ----
+            SettingsSection {
+                title: qsTr("Appearance")
+                subtitle: page.glass ? page.glass.platformNote : ""
+                visible: page.settings !== undefined && page.settings !== null && page.glass !== undefined && page.glass !== null
+                SettingsRow {
+                    label: qsTr("Window material")
+                    hint: page.glass && page.glass.supported ? qsTr("Lets the desktop show through the panels.") : qsTr("Not available on this computer.")
+                    enabled: page.glass && page.glass.supported
+                    opacity: enabled ? 1 : 0.45
+                    SegmentedControl {
+                        options: [{ value: "solid", text: qsTr("Solid") }, { value: "mica", text: "Mica" }, { value: "acrylic", text: "Acrylic" }]
+                        current: page.glass ? page.glass.mode : "solid"
+                        onPicked: (v) => page.settings.windowMaterial = v
                     }
                 }
             }

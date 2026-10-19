@@ -33,10 +33,13 @@ add_executable(lyric_tests
     core/AudioEngineQueueEditTest.cpp
     core/AudioEngineDspControlTest.cpp
     video/PlaybackStateStoreTest.cpp
+    video/VideoSessionTest.cpp
+    video/OverlayVisibilityTest.cpp
     series/FilenameParserTest.cpp
     series/SeriesCatalogueTest.cpp
     series/QualityAnalyzerTest.cpp
     series/MediaProbeTest.cpp
+    series/SeriesLibraryTest.cpp
     visual/KMeansTest.cpp
     visual/SpectrumAnalyzerTest.cpp
     visual/BarResamplerTest.cpp

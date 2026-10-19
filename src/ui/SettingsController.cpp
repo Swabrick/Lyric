@@ -90,6 +90,7 @@ void SettingsController::loadAll() {
     targetLufs_ = std::clamp(store_.getDouble("loudness.target", -16.0), -30.0, -8.0);
     beatSync_ = store_.getBool("transition.beatsync", true);
     idleSeconds_ = std::clamp(store_.getDouble("ui.idleSeconds", 20.0), 0.0, 600.0);
+    windowMaterial_ = fromUtf8(store_.getString("ui.windowMaterial", "solid"));
     profileName_ = fromUtf8(store_.getString("profile.name", ""));
     profilePicture_ = QUrl(fromUtf8(store_.getString("profile.picture", "")));
 }
@@ -311,6 +312,17 @@ void SettingsController::setIdleSeconds(double seconds) {
     }
     idleSeconds_ = seconds;
     store_.setDouble("ui.idleSeconds", seconds);
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setWindowMaterial(const QString& material) {
+    const QString clean = (material == QLatin1String("mica") || material == QLatin1String("acrylic")) ? material : QStringLiteral("solid");
+    if (clean == windowMaterial_) {
+        return;
+    }
+    windowMaterial_ = clean;
+    store_.setString("ui.windowMaterial", toUtf8(clean));
     scheduleSave();
     emit changed();
 }

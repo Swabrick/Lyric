@@ -10,11 +10,15 @@ import QtQuick
 QtObject {
     id: theme
 
+    // True while the window uses a translucent material (Mica / Acrylic): the
+    // surfaces below then become see-through so the backdrop shows.
+    property bool glass: false
+
     // ---- Surfaces (darkest to lightest) ----
-    readonly property color windowBg: "#090C0F"      // behind everything
-    readonly property color sidebarBg: "#0B0F11"
-    readonly property color panelBg: "#0E1215"       // main content panels
-    readonly property color sidePanelBg: "#101415"   // right-hand column panels
+    readonly property color windowBg: glass ? "transparent" : "#090C0F"      // behind everything
+    readonly property color sidebarBg: glass ? Qt.rgba(0.043, 0.059, 0.067, 0.45) : "#0B0F11"
+    readonly property color panelBg: glass ? Qt.rgba(0.055, 0.071, 0.082, 0.72) : "#0E1215"       // main content panels
+    readonly property color sidePanelBg: glass ? Qt.rgba(0.063, 0.078, 0.082, 0.72) : "#101415"   // right-hand column panels
     readonly property color panelBorder: "#151A1C"
     readonly property color pill: "#1B1E1F"          // search field, inactive chips
     readonly property color pillHover: "#242729"

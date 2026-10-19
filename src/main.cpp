@@ -9,11 +9,16 @@
 #include "LibraryController.hpp"
 #include "PlayerController.hpp"
 #include "SettingsController.hpp"
+#include "SeriesController.hpp"
+#include "VideoController.hpp"
+#include "GlassController.hpp"
 
 #include <QByteArray>
 #include <QDir>
 #include <QGuiApplication>
+#include <QFileInfo>
 #include <QList>
+#include <QQuickWindow>
 #include <QQmlApplicationEngine>
 #include <QStandardPaths>
 #include <QUrl>
@@ -59,31 +64,58 @@ int main(int argc, char* argv[]) {
     // Created after the library: its constructor registers the library paths used by autoplay.
     lyric::ui::SettingsController settings(&player, QDir(dataDir).filePath(QStringLiteral("settings.ini")));
 
+    // Video: the player, "continue watching" state, and the Series screen's data.
+    lyric::ui::VideoController video;
+    video.setStateStore(QDir(dataDir).filePath(QStringLiteral("video_state.sqlite3")));
+    lyric::ui::SeriesController series(&video, QDir(dataDir).filePath(QStringLiteral("series.ini")));
+
+    // Window material (Mica / Acrylic where Windows 11 has them; solid otherwise).
+    lyric::ui::GlassController glass;
+    glass.setMode(settings.windowMaterial());
+    QObject::connect(&settings, &lyric::ui::SettingsController::changed, &glass, [&] { glass.setMode(settings.windowMaterial()); });
+    if (glass.supported()) {
+        QQuickWindow::setDefaultAlphaBuffer(true);  // translucent pixels need an alpha channel
+    }
+
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("cover"), new lyric::ui::CoverImageProvider);  // engine owns it
     engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)},
                                  {QStringLiteral("library"), QVariant::fromValue(&library)},
-                                 {QStringLiteral("settings"), QVariant::fromValue(&settings)}});
+                                 {QStringLiteral("settings"), QVariant::fromValue(&settings)},
+                                 {QStringLiteral("video"), QVariant::fromValue(&video)},
+                                 {QStringLiteral("series"), QVariant::fromValue(&series)},
+                                 {QStringLiteral("glass"), QVariant::fromValue(&glass)}});
 
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
         [](const QUrl&) { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
 
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Lyric/UI/Main.qml")));
+    if (!engine.rootObjects().isEmpty()) {
+        if (auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+            glass.attach(window);  // dark title bar + backdrop, checked against the real Windows build
+        }
+    }
 
     // Command line:
     //   lyric.exe song.mp3 "D:\Music\Album"     plays what it is given
     //   lyric.exe --add "D:\Music"               adds a folder to the library
     QList<QUrl> files;
+    QUrl videoFile;
+    static const QStringList kVideoSuffixes{"mkv", "mp4", "m4v", "avi", "mov", "webm", "wmv", "flv", "ts", "mpg", "mpeg"};
     const QStringList args = QGuiApplication::arguments();
     for (qsizetype i = 1; i < args.size(); ++i) {
         if (args[i] == QLatin1String("--add") && i + 1 < args.size()) {
             library.addFolder(QUrl::fromLocalFile(args[++i]));
+        } else if (kVideoSuffixes.contains(QFileInfo(args[i]).suffix(), Qt::CaseInsensitive)) {
+            videoFile = QUrl::fromLocalFile(args[i]);
         } else {
             files << QUrl::fromLocalFile(args[i]);
         }
     }
-    if (!files.isEmpty()) {
+    if (videoFile.isValid()) {
+        video.open(videoFile.toLocalFile());
+    } else if (!files.isEmpty()) {
         player.playFiles(files);
     }
 

@@ -9,11 +9,11 @@ unit tests; the Qt layer is exercised by a headless harness; a few things can on
 ctest --test-dir build/debug --output-on-failure
 ```
 
-*How to verify:* every test passes (437 at the time of writing).
+*How to verify:* every test passes (439 at the time of writing).
 
 | Area | Suites (examples) |
 |---|---|
-| Audio engine | transport, crossfade, gapless, queue editing, DSP controls (EQ, BS2B, plugin filter), ring buffer, loudness, tempo/key, transition planner |
+| Audio engine | `popFrame` (a frame is taken whole or not at all), transport, crossfade, gapless, queue editing, DSP controls (EQ, BS2B, plugin filter), ring buffer, loudness, tempo/key, transition planner |
 | Shuffle (Module 2) | `ShuffleEngine`, `ContextDeck` (non-repeat across restarts, crash rollback, mid-deck insertion, cycles, 20k tracks), `QueueFeeder` |
 | Library / settings | database, scanner, metadata, lyrics, `SettingsStore`, `IdleTimer` |
 | Video (Module 3) | `VideoSession` with a fake backend and clock, `OverlayVisibility`, `PlaybackStateStore` (incl. upgrading an old database) |
@@ -27,11 +27,11 @@ Audio tests run the real engine into a **recording sink** (`tests/support/Record
 
 The build enables `-Wall -Wextra -Wpedantic` (`/W4` on MSVC) on every first-party target (`cmake/CompilerWarnings.cmake`); third-party miniaudio is exempt. Pass `-DLYRIC_WARNINGS_AS_ERRORS=ON` to make any warning fail the build.
 
-**Result:** compiled with clang 18 and those flags, the engine libraries and all tests produce **zero warnings**; all 19 Qt/UI sources and the mpv wrapper also check clean, and the Windows media-keys file is warning-free under mingw-w64 g++.
+**Result:** compiled with clang 18 and those flags, the engine libraries and all tests produce **zero warnings**; all 19 Qt/UI sources and the mpv wrapper also check clean, and the Windows media-keys / tray / pop-up file is warning-free under mingw-w64 g++.
 
 ## 3. Sanitizers
 
-The whole unit-test suite passes under AddressSanitizer + UndefinedBehaviorSanitizer (these runs had leak detection switched off). To repeat it:
+The whole unit-test suite passes under AddressSanitizer + UndefinedBehaviorSanitizer (the latest run had leak detection ON: no errors, no leaks). To repeat it:
 
 ```powershell
 cmake -S . -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
@@ -50,8 +50,8 @@ The same flow works with clang's `--coverage` / `llvm-cov gcov`.
 
 | | Line coverage |
 |---|---|
-| **Core algorithm files** (shuffle, deck, feeder, settings, video session, series, filename parser, quality analyser, K-Means, spectrum, bars, EQ, BS2B, loudness, transitions, crossfade, tempo, key, energy, SHA-256, plugin manager, stream registry, FFT, track identity) | **94.7 %** (2248 / 2374 lines) |
-| All of `src/core`, `src/series`, `src/video`, `src/visual` | **91 %** (4151 / 4539 lines) |
+| **Core algorithm files** (shuffle, deck, feeder, settings, video session, series, filename parser, quality analyser, K-Means, spectrum, bars, EQ, BS2B, loudness, transitions, crossfade, tempo, key, energy, SHA-256, plugin manager, stream registry, FFT, track identity) | **94.7 %** (2249 / 2374 lines) |
+| All of `src/core`, `src/series`, `src/video`, `src/visual` | **91 %** (4146 / 4534 lines) |
 
 Handout target: more than 85 % on the core logic algorithms - met.
 
@@ -73,7 +73,7 @@ Per-file table from the run:
 
 ```
 core         AudioDecoder                 145 lines   77%
-core         AudioEngine                  715 lines   93%
+core         AudioEngine                  710 lines   93%
 core         AudioOutput                   70 lines   11%
 core         BS2B                          36 lines  100%
 core         ContextDeck                  229 lines   95%
@@ -83,7 +83,7 @@ core         Equalizer                     62 lines  100%
 core         Fft                           32 lines  100%
 core         InputStreamRegistry           62 lines   83%
 core         InputStreams                  55 lines   92%
-core         KeyAnalyzer                   91 lines   98%
+core         KeyAnalyzer                   91 lines  100%
 core         LibraryDatabase              374 lines   95%
 core         LibraryScanner                73 lines   93%
 core         LoudnessMeter                104 lines   98%

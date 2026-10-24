@@ -88,3 +88,70 @@ TEST(RingBufferTest, TotalPoppedCountsEverySuccessfulPopAndNeverGoesBack) {
     }
     EXPECT_EQ(buffer.totalPopped(), 20u);  // 10 rounds x 2 pops, across several wraps of the ring
 }
+
+// --- popFrame: a frame is taken whole or not at all -------------------------------
+// Regression: the decoder pushes samples one at a time, so the left sample can be
+// there while the right one is not. Taking only the left sample shifted every later
+// frame by one sample (left and right swapped for the rest of the track).
+
+#include "Lyric/core/FramePop.hpp"
+
+#include <atomic>
+#include <thread>
+
+using lyric::core::popFrame;
+
+TEST(FramePopTest, RefusesAHalfPushedFrameAndLeavesItInTheBuffer) {
+    RingBuffer<float> rb(16);
+    ASSERT_TRUE(rb.push(1.0f));  // the left sample only
+    float frame[2] = {0.0f, 0.0f};
+    EXPECT_FALSE(popFrame(rb, frame, 2));
+    EXPECT_EQ(rb.size(), 1u) << "nothing may be consumed from an incomplete frame";
+
+    ASSERT_TRUE(rb.push(2.0f));  // the right sample arrives
+    ASSERT_TRUE(popFrame(rb, frame, 2));
+    EXPECT_EQ(frame[0], 1.0f);
+    EXPECT_EQ(frame[1], 2.0f);
+    EXPECT_TRUE(rb.empty());
+}
+
+TEST(FramePopTest, FramesStayAlignedWhileAProducerPushesOneSampleAtATime) {
+    constexpr int kFrames = 20000;
+    RingBuffer<float> rb(256);
+    std::atomic<bool> done{false};
+    std::thread producer([&] {
+        for (int i = 0; i < kFrames; ++i) {
+            const float left = static_cast<float>(i);
+            const float right = static_cast<float>(i) + 0.5f;
+            while (!rb.push(left)) {
+                std::this_thread::yield();
+            }
+            if (i % 7 == 0) {
+                std::this_thread::yield();  // widen the window between the two halves of the frame
+            }
+            while (!rb.push(right)) {
+                std::this_thread::yield();
+            }
+        }
+        done = true;
+    });
+
+    int seen = 0;
+    int misaligned = 0;
+    float frame[2];
+    while (seen < kFrames) {
+        if (popFrame(rb, frame, 2)) {
+            if (frame[0] != static_cast<float>(seen) || frame[1] != static_cast<float>(seen) + 0.5f) {
+                ++misaligned;
+            }
+            ++seen;
+        } else if (done && rb.empty()) {
+            break;
+        } else {
+            std::this_thread::yield();
+        }
+    }
+    producer.join();
+    EXPECT_EQ(seen, kFrames);
+    EXPECT_EQ(misaligned, 0);
+}

@@ -101,7 +101,8 @@ Lyric/
 ## Limitations
 
 - **Windows SMTC** (lock-screen card, volume-flyout tile): not implemented - the media
-  keys and Bluetooth headset buttons work instead (ADR 0007). Linux has full MPRIS.
+  keys, Bluetooth headset buttons, a tray icon and track-change pop-ups work instead
+  (ADR 0007). Linux has full MPRIS.
 - **Changes to EQ, crossfeed and plugins are heard after up to ~5 s**: the engine runs
   that far ahead of the speakers (ADR 0004).
 - The artwork blur on Now Playing needs Qt 6.5 or newer; older Qt shows the plain colour glow.

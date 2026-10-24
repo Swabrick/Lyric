@@ -1,4 +1,5 @@
 #include "Lyric/core/AudioEngine.hpp"
+#include "Lyric/core/FramePop.hpp"
 
 #include "Lyric/core/PluginLoader.hpp"
 
@@ -56,18 +57,6 @@ struct TrackSlot {
     /// before the track's own end).
     std::atomic<bool> cancelled{false};
 };
-
-/// Pops exactly one frame (channelCount samples) off `buffer`. Returns
-/// false immediately (without partially consuming the frame) if the
-/// first sample isn't available yet.
-bool popFrame(RingBuffer<float>& buffer, float* outFrame, int channelCount) {
-    for (int ch = 0; ch < channelCount; ++ch) {
-        if (!buffer.pop(outFrame[ch])) {
-            return false;
-        }
-    }
-    return true;
-}
 
 /// Like popFrame, but waits (briefly, repeatedly) for samples to appear -
 /// UNLESS the producer thread has already finished AND the buffer is

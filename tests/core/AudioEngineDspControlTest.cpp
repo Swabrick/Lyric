@@ -78,6 +78,7 @@ std::vector<float> render(const std::string& file, int channels, const std::func
     engine.enqueue(file);
     EXPECT_TRUE(engine.start());
     EXPECT_TRUE(waitFor([&] { return !engine.isRunning(); }));
+    engine.stop();  // joins the sink thread: its recording is only safe to read once it has stopped
     return sink->samples();
 }
 

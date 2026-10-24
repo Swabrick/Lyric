@@ -47,7 +47,7 @@ mutex-guarded queue, and a lock-free single-producer/single-consumer ring.
 | libmpv, GPU decode, libass, resume | `MpvPlayer`, `VideoSession`, `PlaybackStateStore`; ADR 0006 |
 | Regex episode parsing, gaps, quality anomalies | `FilenameParser`, `SeriesCatalogue`, `QualityAnalyzer`, `SeriesLibrary` |
 | K-Means palette, FFT idle canvas, glass | `KMeans`, `SpectrumAnalyzer`, `SpectrumItem`, `IdleCanvas.qml`, `GlassController` |
-| MPRIS / SMTC | `MprisBackend`, `WinMediaKeys`; ADR 0007 (SMTC pending) |
+| MPRIS / SMTC | `MprisBackend`, `WinMediaKeys`; ADR 0007 (tray icon + pop-ups; SMTC pending) |
 | `IInputStream`, plugin ABI | `IInputStream`, `InputStreamRegistry`, `lyric_plugin.h`, `PluginManager`; ADR 0002 |
 
 ## Extending

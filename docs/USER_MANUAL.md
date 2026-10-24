@@ -83,6 +83,11 @@ Your keyboard's media keys and a Bluetooth headset's buttons control playback
 (Settings -> System media controls says which mechanism is active). On Linux,
 desktop media widgets and `playerctl` work through MPRIS.
 
+On Windows, Lyric also puts a small icon in the notification area (hover it to see
+what is playing). When a new track starts while another program is in front, a
+pop-up shows its title and artist; click the icon or the pop-up to bring Lyric
+forward. No pop-up appears while Lyric is the window you are using.
+
 ## Idle screen
 
 When music plays and you haven't touched the keyboard or mouse for 20 seconds
@@ -118,4 +123,7 @@ database, `shuffle.sqlite3`, `video_state.sqlite3`, `settings.ini`, `series.ini`
   not a Lyric plugin, missing dependency).
 - **Media keys do nothing:** another program may have taken them; Settings ->
   System media controls says so.
+- **No track pop-ups on Windows:** they only appear while Lyric is not in front,
+  and Windows hides them in Focus Assist / Do Not Disturb. The icon may sit in the
+  hidden-icons arrow of the taskbar.
 - **No sound / wrong device:** Lyric uses the system's default output device.

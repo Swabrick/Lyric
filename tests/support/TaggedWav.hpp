@@ -16,12 +16,12 @@ struct TagSpec {
     std::string title;
     std::string artist;
     std::string album;
-    std::string albumArtist;
+    std::string albumArtist{};
     int year = 0;
     int track = 0;
     double seconds = 1.0;
     double frequency = 440.0;
-    std::vector<std::uint8_t> picture;  // optional embedded cover (JPEG/PNG bytes)
+    std::vector<std::uint8_t> picture{};  // optional embedded cover (JPEG/PNG bytes)
 };
 
 namespace detail {

@@ -1,0 +1,121 @@
+# Lyric - User manual
+
+Lyric plays your music and videos from folders on your computer. It remembers
+what you have played, keeps your place in videos and shows the music with a
+live spectrum when you step away.
+
+## Getting started
+
+1. Open **Settings** (bottom-left) and press **Add music folder** (or `Ctrl+O`).
+   Lyric scans the folder and its sub-folders; it re-checks them every time it starts.
+2. Go to **Library** and press a song, an album, an artist or a playlist.
+3. For shows, open **Library -> Series** and press **Add video folder**.
+
+You can also drop audio or video files on the window, or open them from the
+command line: `lyric song.mp3`, `lyric movie.mkv`.
+
+## Playing music
+
+| | |
+|---|---|
+| **Home** | The playing song, its lyrics (a `.lrc` file next to the song, or lyrics in its tags), tempo / key / energy, and the queue |
+| **Now Playing** (click the song in the bar at the bottom) | A large view with the editable **Up Next** list |
+| **Shuffle** | Plays a list in random order **without repeating a song until all of them have played** - even after you close and reopen Lyric. Each list (the whole library, a playlist, an album...) has its own memory |
+| **Repeat** | Off -> all -> one (the small 1 shows repeat-one) |
+| **Autoplay** | When an album or playlist ends, continue with a shuffle of your whole library |
+| **Reset play history** (Settings -> Playing) | Starts the current shuffle over |
+
+**Up Next:** hover a waiting song to move it up or down or remove it. The first
+song or two are already being prepared and can't be changed. Use the `...`
+menu on any song for **Play next** and **Add to queue**.
+
+New songs found by a rescan join a running whole-library shuffle at random
+places, without disturbing what has already played.
+
+## Sound
+
+**Settings -> Transitions**: *Simple* is a plain crossfade of the length you choose.
+*Smart* analyses each song (the first one takes a moment): it matches loudness
+(you pick the target, in LUFS) and, when two songs have the same tempo, starts the fade
+on a beat. **Equalizer**: ten bands from 31 Hz to 16 kHz, seven presets;
+double-click a slider to zero it. **Headphones**: *Crossfeed* blends a little of each
+ear into the other, which is less tiring on headphones - leave it off for speakers.
+
+Changes to the equalizer, crossfeed and plugins are heard after a few seconds
+(the engine works about five seconds ahead of the speakers so playback never stutters).
+
+## Videos and series
+
+Opening a video (from the Series screen, by dropping a file, or from the
+command line) fills the window with the picture. Move the mouse to show the
+controls; they hide after three quiet seconds. Lyric pauses your music while a video plays.
+
+| Key | Does |
+|---|---|
+| Space or click | Pause / play |
+| Left / Right | Back / forward 5 s (with Shift: 30 s) |
+| Up / Down or mouse wheel | Volume |
+| F, F11 or double-click | Fullscreen |
+| N / P | Next / previous (P restarts the video if it has played a while) |
+| A / S | Audio track / subtitle menus |
+| Z / X or [ / ] | Subtitle delay -/+ 0.1 s (also in the Subtitles menu, in 0.05 s steps) |
+| Esc | Close a menu, leave fullscreen, or go back |
+
+Lyric **resumes** every video where you left it, with the same audio track,
+subtitles and delay, and forgets the position when you reach the end. **Continue
+watching** (Series screen) lists unfinished videos. When an episode ends the next
+one starts. The readout bottom-right shows whether the picture is decoded by your
+graphics card (`GPU decode: d3d11va`) or by the CPU (`Decoding: software`).
+
+**Series screen:** shows are grouped by season and episode from file names like
+`Show.S01E05.mkv`, `Show 1x05`, or `[Group] Show - 05`. A **flagged row** means
+an episode is **missing** (for example episode 4 between 3 and 5). An episode
+shown with an amber badge **differs from the rest of its season** (a 720p file
+among 1080p ones, a different frame rate or audio layout). Files whose names
+cannot be understood are left out.
+
+## Keys and media buttons
+
+`Ctrl+O` add folder - `Ctrl+F` search - `Space` play/pause - `Left/Right` seek 5 s -
+`Ctrl+Left/Right` previous/next - `Up/Down` volume - `Esc` leave Now Playing.
+
+Your keyboard's media keys and a Bluetooth headset's buttons control playback
+(Settings -> System media controls says which mechanism is active). On Linux,
+desktop media widgets and `playerctl` work through MPRIS.
+
+## Idle screen
+
+When music plays and you haven't touched the keyboard or mouse for 20 seconds
+(Settings -> Idle screen: never / 10 s / 20 s / 1 min / 3 min), Lyric fades to a
+dark screen with a live spectrum and drifting stars, tinted with the colours of
+the album art. Any key or mouse movement brings the app back.
+
+## Appearance and profile
+
+**Settings -> Appearance**: *Solid*, or on Windows 11 *Mica* / *Acrylic* so the desktop shows
+through the panels (shown only where your Windows supports it). **Profile**: a name and
+picture for the corner of the window; they stay on this computer.
+
+## Plugins
+
+Plugin libraries (`.dll` on Windows, `.so` on Linux) go in the plugin folder
+(**Settings -> Plugins -> Open**). Lyric lists each one, tells you why one
+could not load, and lets you switch each on or off; your choices are remembered.
+Audio-filter plugins process the sound after the equalizer and crossfeed.
+
+## Where Lyric keeps things
+
+The library, play history, settings and video positions are in your user data
+folder (Qt's app-data folder, typically `%APPDATA%\Lyric` on Windows): the library
+database, `shuffle.sqlite3`, `video_state.sqlite3`, `settings.ini`, `series.ini`,
+`plugins.ini` and the `plugins` folder. Deleting a file resets just that part.
+
+## Troubleshooting
+
+- **A video is choppy or the CPU is busy:** check the readout; `Decoding: software`
+  means hardware decoding is not in use for that file.
+- **A plugin does not load:** the reason is shown under its name (wrong API version,
+  not a Lyric plugin, missing dependency).
+- **Media keys do nothing:** another program may have taken them; Settings ->
+  System media controls says so.
+- **No sound / wrong device:** Lyric uses the system's default output device.

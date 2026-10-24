@@ -1,7 +1,7 @@
 # ADR 0003: UI Architecture (Qt 6 / QML, thin C++ adapters)
 
-**Status:** Accepted (draft - the video-overlay and glass-blur sections are
-decided but not yet implemented)
+**Status:** Accepted and implemented (video overlay: ADR 0006; glass: Mica/Acrylic
+on Windows 11, see `GlassController`; artwork blur needs Qt 6.5+)
 
 ## Context
 

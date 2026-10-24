@@ -12,11 +12,28 @@ add_subdirectory(tools)
 qt_add_executable(lyric
     main.cpp
 )
+lyric_enable_warnings(lyric)
 
 target_include_directories(lyric
     PRIVATE
         ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/assets/icon   # where lyric.rc finds lyric.ico
 )
+
+# The application icon inside lyric.exe (what Explorer and the taskbar show).
+# Compiling a Windows resource needs an RC compiler (windres / llvm-rc); if the
+# toolchain has none the build still works - the running window's icon comes
+# from the Qt resource set in main.cpp - and only the .exe's file icon is missing.
+if(WIN32)
+    include(CheckLanguage)
+    check_language(RC)
+    if(CMAKE_RC_COMPILER)
+        enable_language(RC)
+        target_sources(lyric PRIVATE ${CMAKE_SOURCE_DIR}/assets/lyric.rc)
+    else()
+        message(STATUS "No resource compiler found: lyric.exe will have no embedded icon")
+    endif()
+endif()
 
 target_link_libraries(lyric
     PRIVATE

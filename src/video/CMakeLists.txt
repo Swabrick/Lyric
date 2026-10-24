@@ -8,6 +8,8 @@ add_library(lyric_video STATIC
     VideoSession.cpp
 )
 
+lyric_enable_warnings(lyric_video)
+
 target_include_directories(lyric_video
     PUBLIC
         ${CMAKE_SOURCE_DIR}/include

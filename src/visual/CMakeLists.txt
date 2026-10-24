@@ -8,6 +8,8 @@ add_library(lyric_visual STATIC
     BarResampler.cpp
 )
 
+lyric_enable_warnings(lyric_visual)
+
 target_include_directories(lyric_visual
     PUBLIC
         ${CMAKE_SOURCE_DIR}/include

@@ -12,10 +12,13 @@
 #include "SeriesController.hpp"
 #include "VideoController.hpp"
 #include "GlassController.hpp"
+#include "OsMediaIntegration.hpp"
+#include "PluginController.hpp"
 
 #include <QByteArray>
 #include <QDir>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QFileInfo>
 #include <QList>
 #include <QQuickWindow>
@@ -49,6 +52,7 @@ int main(int argc, char* argv[]) {
 
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("Lyric"));
+    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/qt/qml/Lyric/UI/lyric-icon.png")));
     QGuiApplication::setOrganizationName(QStringLiteral("Lyric"));
 
     // Declared before the QML engine so it outlives every QML object using it.
@@ -69,6 +73,12 @@ int main(int argc, char* argv[]) {
     video.setStateStore(QDir(dataDir).filePath(QStringLiteral("video_state.sqlite3")));
     lyric::ui::SeriesController series(&video, QDir(dataDir).filePath(QStringLiteral("series.ini")));
 
+    // Third-party plugins live in <app data>/plugins; the on/off choices are remembered by name.
+    lyric::ui::PluginController plugins(&player, QDir(dataDir).filePath(QStringLiteral("plugins")), QDir(dataDir).filePath(QStringLiteral("plugins.ini")));
+
+    // Module 6: media keys / MPRIS (reports which one is active in Settings).
+    lyric::ui::OsMediaIntegration media(&player, &video, nullptr);
+
     // Window material (Mica / Acrylic where Windows 11 has them; solid otherwise).
     lyric::ui::GlassController glass;
     glass.setMode(settings.windowMaterial());
@@ -84,7 +94,9 @@ int main(int argc, char* argv[]) {
                                  {QStringLiteral("settings"), QVariant::fromValue(&settings)},
                                  {QStringLiteral("video"), QVariant::fromValue(&video)},
                                  {QStringLiteral("series"), QVariant::fromValue(&series)},
-                                 {QStringLiteral("glass"), QVariant::fromValue(&glass)}});
+                                 {QStringLiteral("glass"), QVariant::fromValue(&glass)},
+                                 {QStringLiteral("media"), QVariant::fromValue(&media)},
+                                 {QStringLiteral("plugins"), QVariant::fromValue(&plugins)}});
 
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,

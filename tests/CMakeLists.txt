@@ -32,6 +32,8 @@ add_executable(lyric_tests
     core/IdleTimerTest.cpp
     core/AudioEngineQueueEditTest.cpp
     core/AudioEngineDspControlTest.cpp
+    core/PluginManagerTest.cpp
+    core/InputStreamRegistryTest.cpp
     video/PlaybackStateStoreTest.cpp
     video/VideoSessionTest.cpp
     video/OverlayVisibilityTest.cpp
@@ -61,8 +63,12 @@ target_include_directories(lyric_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # ---- Example plugins used by PluginLoaderTest ----
 # Two shared libraries built from the same source: a normal one, and one
 # that lies about its API version so the host's version check can be tested.
+lyric_enable_warnings(lyric_tests)
+
 add_library(lyric_test_plugin MODULE plugin/TestGainPlugin.cpp)
 add_library(lyric_test_plugin_badversion MODULE plugin/TestGainPlugin.cpp)
+lyric_enable_warnings(lyric_test_plugin)
+lyric_enable_warnings(lyric_test_plugin_badversion)
 target_compile_definitions(lyric_test_plugin_badversion PRIVATE LYRIC_TEST_PLUGIN_BAD_VERSION)
 # They get their OWN output folder, not bin/: the DLL-deployment step at the
 # end of the root CMakeLists.txt deletes every *.dll in bin/ before copying

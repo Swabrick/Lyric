@@ -3,6 +3,7 @@
 // must actually change the sound.
 
 #include "Lyric/core/AudioEngine.hpp"
+#include "Lyric/core/PluginLoader.hpp"
 #include "support/RecordingSink.hpp"
 #include "support/SyntheticMusic.hpp"
 #include "support/WavWriter.hpp"
@@ -142,4 +143,18 @@ TEST(AudioEngineDspControlTest, AStrongerCrossfeedPresetMixesMoreIntoTheOtherEar
     const auto weak = render(file, 2, [](AudioEngine& e) { e.setBs2bPreset(lyric::core::BS2B::Preset::Weak); });
     const auto strong = render(file, 2, [](AudioEngine& e) { e.setBs2bPreset(lyric::core::BS2B::Preset::Strong); });
     EXPECT_GT(rms(strong, 8000, 48000, 2, 1), rms(weak, 8000, 48000, 2, 1));
+}
+
+TEST(AudioEngineDspControlTest, AnAudioFilterPluginProcessesTheSoundAndCanBeRemoved) {
+    const auto loaded = lyric::core::loadPlugin(LYRIC_TEST_PLUGIN_PATH);  // halves the volume
+    ASSERT_TRUE(loaded) << loaded.error;
+    const std::string file = writeMono("lyric_dsp_plugin_tone.wav", 1000.0, 2.0, 0.2);
+    const auto plain = render(file, 1, [](AudioEngine&) {});
+    const auto filtered = render(file, 1, [&](AudioEngine& e) { e.setPluginFilters({loaded.plugin}); });
+    const double ratio = rms(filtered, 4000, 24000, 1, 0) / rms(plain, 4000, 24000, 1, 0);
+    EXPECT_NEAR(ratio, 0.5, 0.05);
+    const auto removed = render(file, 1, [&](AudioEngine& e) { e.setPluginFilters({loaded.plugin}); e.setPluginFilters({}); });
+    EXPECT_NEAR(rms(removed, 4000, 24000, 1, 0) / rms(plain, 4000, 24000, 1, 0), 1.0, 0.02);
+    const auto twice = render(file, 1, [&](AudioEngine& e) { e.setPluginFilters({loaded.plugin, loaded.plugin}); });
+    EXPECT_NEAR(rms(twice, 4000, 24000, 1, 0) / rms(plain, 4000, 24000, 1, 0), 0.25, 0.04) << "two instances apply in order";
 }

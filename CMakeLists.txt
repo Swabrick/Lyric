@@ -23,11 +23,12 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 # ---- Our own CMake helper modules (cmake/) ----
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 include(CopyRuntimeDependencies)  # provides copy_runtime_dependencies_for_targets(...)
+include(CompilerWarnings)          # provides lyric_enable_warnings(<target>)
 
 # ---- Dependencies ----
 
 # Qt6: UI framework (Module 5)
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Qml Quick)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Qml Quick OPTIONAL_COMPONENTS DBus)
 qt_standard_project_setup()
 
 # SQLite3: persistent shuffle-deck / playback-state storage (Module 2)
@@ -89,3 +90,18 @@ endif()
 # there's no risk of several per-target copy steps racing each other
 # during a parallel build (see cmake/CopyRuntimeDependencies.cmake).
 copy_runtime_dependencies_for_targets(lyric lyric_tests lyric_audio_smoketest lyric_video_smoketest lyric_series_smoketest)
+
+# ---- API documentation (Doxygen) -------------------------------------------------
+# `cmake --build <dir> --target docs` writes HTML to <dir>/docs/html (open index.html).
+# Doxygen is optional: without it the target simply is not created.
+find_package(Doxygen QUIET)
+if(DOXYGEN_FOUND)
+    configure_file(${CMAKE_SOURCE_DIR}/docs/Doxyfile.in ${CMAKE_BINARY_DIR}/Doxyfile @ONLY)
+    add_custom_target(docs
+        COMMAND ${DOXYGEN_EXECUTABLE} ${CMAKE_BINARY_DIR}/Doxyfile
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        COMMENT "Generating API documentation with Doxygen"
+        VERBATIM)
+else()
+    message(STATUS "Doxygen not found: the 'docs' target is not available")
+endif()

@@ -23,6 +23,8 @@
 
 namespace lyric::core {
 
+class LoadedPlugin;  // PluginLoader.hpp
+
 /// How AudioEngine moves from one queued track to the next.
 enum class TransitionMode {
     /// Fixed-length equal-power crossfade that ends exactly when the
@@ -245,6 +247,11 @@ public:
     /// Gain of EQ band 0..9 in dB (out-of-range bands are ignored).
     void setEqBandGain(int bandIndex, double gainDb);
     void setBs2bPreset(BS2B::Preset preset);
+    /// Audio-filter plugins that process every sample after the built-in DSP, in order.
+    /// Replaces the previous set (an empty list removes them all). Safe to call at any time:
+    /// instances are created here and handed to the engine thread. Needs prepare() first.
+    void setPluginFilters(const std::vector<std::shared_ptr<LoadedPlugin>>& plugins);
+
     /// Headphone crossfeed on/off (stereo only). On by default.
     void setBs2bEnabled(bool enabled);
     bool bs2bEnabled() const { return bs2bEnabled_.load(std::memory_order_relaxed); }
@@ -302,6 +309,14 @@ private:
     std::function<void(const std::string&)> transitionLogger_;
     double firstTrackStartOffsetSeconds_ = 0.0;
     std::shared_ptr<TrackAnalysisCache> sharedAnalysisCache_;
+
+    // Plugin audio filters: built by setPluginFilters() on the caller's thread, picked up by the engine thread.
+    struct PluginChain;
+    std::mutex pluginMutex_;
+    std::shared_ptr<PluginChain> pluginChain_;
+    std::atomic<std::uint32_t> pluginGeneration_{0};
+    std::shared_ptr<PluginChain> activeChain_;        // engine thread only
+    std::uint32_t seenPluginGeneration_ = 0;          // engine thread only
 
     // DSP changes requested by other threads, applied by the engine thread.
     std::array<std::atomic<double>, Equalizer::kBandCount> eqTargetDb_{};

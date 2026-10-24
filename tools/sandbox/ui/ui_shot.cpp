@@ -5,6 +5,8 @@
 #include "VideoController.hpp"
 #include "SeriesController.hpp"
 #include "GlassController.hpp"
+#include "OsMediaIntegration.hpp"
+#include "PluginController.hpp"
 #include "support/FakeVideoBackend.hpp"
 #include "Lyric/video/PlaybackStateStore.hpp"
 #include <fstream>
@@ -61,8 +63,12 @@ int main(int argc,char**argv){
   series.setProbe([](const std::string& p){ lyric::series::MediaInfo i; i.hasVideo=true; i.width=1920; i.height=1080; i.frameRate=23.976; i.hasAudio=true; i.audioChannels=6; i.audioCodec="eac3";
     if(p.find("Cosmic Drift.S01E02")!=std::string::npos){ i.width=1280; i.height=720; i.frameRate=29.97; i.audioChannels=2; } return std::optional<lyric::series::MediaInfo>(i); });
   lyric::ui::GlassController glass(22631);
+  std::filesystem::remove_all("/tmp/ui_plugins"); std::filesystem::create_directories("/tmp/ui_plugins"); std::filesystem::remove("/tmp/ui_plugins.ini");
+  std::filesystem::copy_file("/tmp/core/tp/tp.so","/tmp/ui_plugins/gain_filter.so"); std::filesystem::copy_file("/tmp/core/tp/tpbad.so","/tmp/ui_plugins/old_plugin.so");
+  lyric::ui::PluginController plugins(&player,"/tmp/ui_plugins","/tmp/ui_plugins.ini");
+  lyric::ui::OsMediaIntegration media(&player,&video,nullptr);
   QQmlApplicationEngine qml; qml.addImageProvider("cover",new lyric::ui::CoverImageProvider);
-  qml.setInitialProperties({{"player",QVariant::fromValue(&player)},{"library",QVariant::fromValue(&lib)},{"settings",QVariant::fromValue(&settings)},{"video",QVariant::fromValue(&video)},{"series",QVariant::fromValue(&series)},{"glass",QVariant::fromValue(&glass)}});
+  qml.setInitialProperties({{"player",QVariant::fromValue(&player)},{"library",QVariant::fromValue(&lib)},{"settings",QVariant::fromValue(&settings)},{"video",QVariant::fromValue(&video)},{"series",QVariant::fromValue(&series)},{"glass",QVariant::fromValue(&glass)},{"media",QVariant::fromValue(&media)},{"plugins",QVariant::fromValue(&plugins)}});
   qml.load(QUrl("qrc:/qt/qml/Lyric/UI/Main.qml"));
   if(qml.rootObjects().isEmpty()){std::cerr<<"LOAD FAILED\n";return 2;}
   auto* win=qobject_cast<QQuickWindow*>(qml.rootObjects().first()); win->setMinimumSize(QSize(100,100)); win->resize(w,h);

@@ -29,8 +29,7 @@ double lufsToPower(double lufs) {
 } // namespace
 
 LoudnessMeter::LoudnessMeter(int sampleRate, int channelCount)
-    : sampleRate_(sampleRate),
-      channelCount_(channelCount),
+    : channelCount_(channelCount),
       subBlockFrames_(static_cast<std::size_t>(sampleRate / 10)) {
     constexpr double pi = std::numbers::pi;
 

@@ -102,6 +102,10 @@ set(_resources "")
 foreach(_f IN LISTS LYRIC_UI_RESOURCES)
     list(APPEND _resources "${LYRIC_UI_DIR}/${_f}")
 endforeach()
+# The application icon (also used as the window icon): assets/icon/lyric-256.png -> qrc:/qt/qml/Lyric/UI/lyric-icon.png
+set(_app_icon "${LYRIC_UI_DIR}/../../assets/icon/lyric-256.png")
+set_source_files_properties("${_app_icon}" PROPERTIES QT_RESOURCE_ALIAS "lyric-icon.png")
+list(APPEND _resources "${_app_icon}")
 
 # Theme and Icons are singletons: one shared instance, used as `Theme.accent`.
 set_source_files_properties("${LYRIC_UI_DIR}/Theme.qml" "${LYRIC_UI_DIR}/Icons.qml" "${LYRIC_UI_DIR}/Format.qml" "${LYRIC_UI_DIR}/App.qml"
@@ -138,6 +142,12 @@ target_sources(lyric PRIVATE
     "${LYRIC_UI_DIR}/GlassPolicy.hpp"
     "${LYRIC_UI_DIR}/GlassController.hpp"
     "${LYRIC_UI_DIR}/GlassController.cpp"
+    "${LYRIC_UI_DIR}/PluginController.hpp"
+    "${LYRIC_UI_DIR}/PluginController.cpp"
+    "${LYRIC_UI_DIR}/OsMediaBackend.hpp"
+    "${LYRIC_UI_DIR}/OsMediaBackend.cpp"
+    "${LYRIC_UI_DIR}/OsMediaIntegration.hpp"
+    "${LYRIC_UI_DIR}/OsMediaIntegration.cpp"
 )
 target_include_directories(lyric PRIVATE "${LYRIC_UI_DIR}")
 
@@ -150,3 +160,30 @@ qt_add_qml_module(lyric
     QML_FILES ${_qml_files}
     RESOURCES ${_resources}
 )
+
+# ---- Module 6: operating-system media controls --------------------------------
+# Windows: media keys through hot keys on a hidden window (WinMediaKeys.cpp).
+# Linux:   MPRIS v2 over D-Bus (needs Qt6::DBus; skipped quietly when Qt has none).
+if(WIN32)
+    target_sources(lyric PRIVATE "${LYRIC_UI_DIR}/WinMediaKeys.cpp")
+
+    # The System Media Transport Controls (lock-screen card, volume-flyout tile) need the
+    # WinRT headers. This only REPORTS whether this toolchain has them (see ADR 0007).
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles("
+        #include <windows.h>
+        #include <windows.media.h>
+        int main() { ABI::Windows::Media::ISystemMediaTransportControls* p = nullptr; (void)p; return 0; }"
+        LYRIC_TOOLCHAIN_HAS_SMTC_HEADERS)
+    if(LYRIC_TOOLCHAIN_HAS_SMTC_HEADERS)
+        message(STATUS "WinRT SMTC headers found: lock-screen / flyout integration is possible (not enabled yet)")
+    else()
+        message(STATUS "WinRT SMTC headers not found: using media keys only")
+    endif()
+elseif(UNIX AND NOT APPLE AND TARGET Qt6::DBus)
+    target_sources(lyric PRIVATE
+        "${LYRIC_UI_DIR}/MprisBackend.hpp"
+        "${LYRIC_UI_DIR}/MprisBackend.cpp")
+    target_link_libraries(lyric PRIVATE Qt6::DBus)
+    target_compile_definitions(lyric PRIVATE LYRIC_HAVE_DBUS=1)
+endif()

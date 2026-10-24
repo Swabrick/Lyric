@@ -10,6 +10,8 @@ PageFrame {
     property var player
     property var settings
     property var glass
+    property var media
+    property var plugins
     title: qsTr("Settings")
     hasSide: false
 
@@ -317,6 +319,58 @@ PageFrame {
                         current: page.glass ? page.glass.mode : "solid"
                         onPicked: (v) => page.settings.windowMaterial = v
                     }
+                }
+            }
+
+            // ---- System media controls ----
+            SettingsSection {
+                title: qsTr("System media controls")
+                visible: page.media !== undefined && page.media !== null
+                SettingsRow {
+                    label: page.media ? page.media.backend : ""
+                    hint: page.media ? page.media.description : ""
+                    Text {
+                        text: page.media && page.media.active ? qsTr("Active") : qsTr("Not active")
+                        color: page.media && page.media.active ? Theme.accentBright : Theme.textTertiary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                    }
+                }
+            }
+
+            // ---- Plugins ----
+            SettingsSection {
+                title: qsTr("Plugins")
+                subtitle: page.plugins ? page.plugins.summary : ""
+                visible: page.plugins !== undefined && page.plugins !== null
+                Repeater {
+                    model: page.plugins ? page.plugins.plugins : []
+                    delegate: SettingsRow {
+                        required property var modelData
+                        label: modelData.name + (modelData.loaded ? "  ·  " + modelData.type : "")
+                        hint: modelData.loaded
+                              ? ((modelData.author.length > 0 ? modelData.author + " · " : "") + qsTr("version %1").arg(modelData.version) + (modelData.type === "Audio filter" ? "" : " · " + qsTr("nothing to plug into yet")))
+                              : qsTr("Could not load: %1").arg(modelData.error)
+                        ToggleSwitch {
+                            enabled: modelData.loaded
+                            checked: modelData.loaded && modelData.enabled
+                            onToggled: (on) => page.plugins.setEnabled(modelData.name, on)
+                        }
+                    }
+                }
+                SettingsRow {
+                    label: qsTr("Plugin folder")
+                    hint: page.plugins ? page.plugins.folder : ""
+                    Row {
+                        spacing: 8
+                        PillButton { text: qsTr("Open"); icon: "folder"; onClicked: page.plugins.openFolder() }
+                        PillButton { text: qsTr("Rescan"); onClicked: page.plugins.rescan() }
+                    }
+                }
+                SettingsRow {
+                    label: qsTr("Stream sources")
+                    hint: page.plugins ? qsTr("Where the player can read from: %1. More can be added by plugins later.").arg(page.plugins.streamSchemes.join(", ")) : ""
+                    Item { width: 1; height: 1 }
                 }
             }
 

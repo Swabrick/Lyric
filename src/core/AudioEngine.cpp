@@ -1,5 +1,7 @@
 #include "Lyric/core/AudioEngine.hpp"
 
+#include "Lyric/core/PluginLoader.hpp"
+
 #include "Lyric/core/AudioDecoder.hpp"
 #include "Lyric/core/AudioOutput.hpp"
 #include "Lyric/core/TrackAnalysisCache.hpp"
@@ -462,6 +464,30 @@ void AudioEngine::setEqBandGain(int bandIndex, double gainDb) {
 
 void AudioEngine::setBs2bPreset(BS2B::Preset preset) {
     bs2bPresetRequest_.store(static_cast<int>(preset), std::memory_order_release);
+}
+
+struct AudioEngine::PluginChain {
+    std::vector<std::unique_ptr<PluginAudioFilter>> filters;
+};
+
+void AudioEngine::setPluginFilters(const std::vector<std::shared_ptr<LoadedPlugin>>& plugins) {
+    std::shared_ptr<PluginChain> chain;
+    if (!plugins.empty()) {
+        chain = std::make_shared<PluginChain>();
+        for (const auto& plugin : plugins) {
+            if (auto filter = PluginAudioFilter::create(plugin, sampleRate_, channelCount_)) {
+                chain->filters.push_back(std::move(filter));
+            }
+        }
+        if (chain->filters.empty()) {
+            chain.reset();
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(pluginMutex_);
+        pluginChain_ = std::move(chain);
+    }
+    pluginGeneration_.fetch_add(1, std::memory_order_release);
 }
 
 void AudioEngine::setBs2bEnabled(bool enabled) {
@@ -1037,6 +1063,16 @@ void AudioEngine::playQueue() {
             eq_.process(processed.data(), 1);
             if (channelCount_ == 2 && bs2bEnabled_.load(std::memory_order_relaxed)) {
                 bs2b_.process(processed.data(), 1);
+            }
+            if (const std::uint32_t generation = pluginGeneration_.load(std::memory_order_acquire); generation != seenPluginGeneration_) {
+                std::lock_guard<std::mutex> lock(pluginMutex_);
+                activeChain_ = pluginChain_;
+                seenPluginGeneration_ = generation;
+            }
+            if (activeChain_) {
+                for (auto& filter : activeChain_->filters) {
+                    filter->process(processed.data(), 1);
+                }
             }
             // Safety net: a boost, an EQ gain or two loud tracks summing in a
             // fade must never exceed full scale.

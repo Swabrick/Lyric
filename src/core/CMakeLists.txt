@@ -29,10 +29,21 @@ add_library(lyric_core STATIC
     ShuffleDatabase.cpp
     ShuffleEngine.cpp
     ContextDeck.cpp
+    PluginManager.cpp
+    InputStreamRegistry.cpp
     QueueFeeder.cpp
     SettingsStore.cpp
     ${CMAKE_SOURCE_DIR}/third_party/miniaudio/miniaudio_impl.cpp
 )
+
+# miniaudio is third-party code: it keeps its own warnings to itself.
+if(MSVC)
+    set_source_files_properties(${CMAKE_SOURCE_DIR}/third_party/miniaudio/miniaudio_impl.cpp PROPERTIES COMPILE_OPTIONS "/W0")
+else()
+    set_source_files_properties(${CMAKE_SOURCE_DIR}/third_party/miniaudio/miniaudio_impl.cpp PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+
+lyric_enable_warnings(lyric_core)
 
 target_include_directories(lyric_core
     PUBLIC

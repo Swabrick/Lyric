@@ -15,7 +15,7 @@ find_package(PkgConfig REQUIRED)
 find_package(SQLite3 REQUIRED)
 pkg_check_modules(FF REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil libswresample fftw3)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Qml Quick Test)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Qml Quick Test OPTIONAL_COMPONENTS DBus)
 qt_standard_project_setup()
 
 # The engine libraries, compiled straight from the project sources.

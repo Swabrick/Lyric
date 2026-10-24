@@ -1,0 +1,37 @@
+# Doxygen configuration for the Lyric Media Engine API documentation.
+# Generated into the build folder by CMake (configure_file); build with:  cmake --build <dir> --target docs
+PROJECT_NAME           = "Lyric Media Engine"
+PROJECT_BRIEF          = "Desktop media player: audio DSP, persistent shuffle, GPU video, series cataloguer"
+OUTPUT_DIRECTORY       = @CMAKE_BINARY_DIR@/docs
+INPUT                  = @CMAKE_SOURCE_DIR@/README.md \
+                         @CMAKE_SOURCE_DIR@/docs \
+                         @CMAKE_SOURCE_DIR@/include \
+                         @CMAKE_SOURCE_DIR@/src
+USE_MDFILE_AS_MAINPAGE = @CMAKE_SOURCE_DIR@/README.md
+FILE_PATTERNS          = *.hpp *.h *.cpp *.md
+RECURSIVE              = YES
+EXCLUDE_PATTERNS       = */Doxyfile.in */build/* */third_party/* */tests/* */tools/*
+EXTRACT_ALL            = NO
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = NO
+JAVADOC_AUTOBRIEF      = YES
+QT_AUTOBRIEF           = YES
+MARKDOWN_SUPPORT       = YES
+AUTOLINK_SUPPORT       = YES
+BUILTIN_STL_SUPPORT    = YES
+SOURCE_BROWSER         = YES
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+HAVE_DOT               = NO
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = NO
+WARN_IF_DOC_ERROR      = YES
+WARN_NO_PARAMDOC       = NO
+WARN_AS_ERROR          = NO
+# Qt's Q_OBJECT / Q_PROPERTY / signals / slots confuse the parser unless they are predefined away.
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+PREDEFINED             = "Q_OBJECT=" "Q_PROPERTY(x)=" "Q_INVOKABLE=" "Q_CLASSINFO(x,y)=" "QML_ELEMENT=" \
+                         "signals=public" "public slots=public" "private slots=private" "emit="

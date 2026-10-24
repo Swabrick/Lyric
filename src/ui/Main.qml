@@ -27,6 +27,8 @@ Window {
     property var video: null            // VideoController (C++)
     property var series: null           // SeriesController (C++)
     property var glass: null            // GlassController (C++)
+    property var media: null            // OsMediaIntegration (C++)
+    property var plugins: null          // PluginController (C++)
 
     // Translucent surfaces while a Mica / Acrylic window material is active.
     Binding { target: Theme; property: "glass"; value: window.glass ? window.glass.active : false }
@@ -213,7 +215,7 @@ Window {
         }
         PageSlot { name: "library"; LibraryPage { objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player; series: window.series; video: window.video } }
         PageSlot { name: "playlists"; PlaylistsPage { anchors.fill: parent; library: window.library; player: window.player } }
-        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; glass: window.glass } }
+        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; glass: window.glass; media: window.media; plugins: window.plugins } }
         PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent; player: window.player; library: window.library; blur: window.glass ? window.glass.blurAvailable : false } }
         PageSlot {
             name: "video"

@@ -11,6 +11,8 @@
 #include "VideoController.hpp"
 #include "SeriesController.hpp"
 #include "GlassController.hpp"
+#include "OsMediaIntegration.hpp"
+#include "PluginController.hpp"
 #include "support/FakeVideoBackend.hpp"
 #include <fstream>
 #include <cmath>
@@ -44,6 +46,14 @@ int main(int argc,char**argv){
     paths<<QString::fromStdString(makeTrack("/tmp/ctl_media",s)); }
   const QString deck="/tmp/ctl_deck.sqlite3"; for(auto*e:{"","-wal","-shm"}) std::filesystem::remove((deck+e).toStdString());
 
+  // MPRIS_SERVE=<seconds>: real session-bus service for the external busctl script (tools/sandbox/ui/mpris_check.sh)
+  if(getenv("MPRIS_SERVE")){ std::filesystem::remove_all("/tmp/mpris_media"); QStringList mp;
+    for(int i=0;i<3;++i){ TrackSpec sp{"0"+std::to_string(i)+" m.wav","Song "+std::to_string(i),"Artist "+std::to_string(i),"Album",2020,300.0+50*i,60.0,QColor(60,80,120),QColor(200,120,90),QColor(20,20,30),""}; mp<<QString::fromStdString(makeTrack("/tmp/mpris_media",sp)); }
+    auto p=makePlayer("",96); p->playContext("mpris",mp,0,0); lyric::ui::OsMediaIntegration media(p.get(),nullptr,nullptr);
+    std::cout<<"SERVE backend="<<media.backendName().toStdString()<<" active="<<media.active()<<"\n"<<std::flush;
+    QElapsedTimer t; t.start(); int secs=atoi(getenv("MPRIS_SERVE")); int last=-1;
+    while(t.elapsed()<secs*1000){ QCoreApplication::processEvents(QEventLoop::AllEvents,10); QThread::msleep(5); int sec=t.elapsed()/1000; if(sec!=last){ last=sec; std::cout<<"STATE t="<<sec<<" title="<<p->title().toStdString()<<" playing="<<p->playing()<<" vol="<<p->volume()<<" pos="<<int(p->position())<<"\n"<<std::flush; } }
+    return 0; }
   // 1) Shuffled play of a whole context: every song exactly once, then it stops.
   { auto p=makePlayer(deck); QStringList heard; QObject::connect(p.get(),&PlayerController::trackStarted,[&](const QString&s){heard<<s;});
     p->playContext("ctx",paths,-1,1); CHECK(p->shuffle());
@@ -70,8 +80,8 @@ int main(int argc,char**argv){
     CHECK(p->state()!="finished");
   }
   // 4) Repeat one repeats the same song.
-  { auto p=makePlayer(""); QStringList heard; QObject::connect(p.get(),&PlayerController::trackStarted,[&](const QString&s){heard<<s;});
-    p->playContext("ctx",paths,2,0); p->setRepeat("one"); CHECK(waitFor([&]{return heard.size()>=3;},60000));
+  { auto p=makePlayer("",600); QStringList heard; QObject::connect(p.get(),&PlayerController::trackStarted,[&](const QString&s){heard<<s;});
+    p->playContext("ctx",paths,2,0); CHECK(waitFor([&]{return p->state()=="playing";},10000)); p->setRepeat("one"); CHECK(waitFor([&]{return heard.size()>=3;},60000));
     CHECK(heard[0]==paths[2]); CHECK(heard[1]==paths[2]); CHECK(heard[2]==paths[2]); }
   // 5) In order: lookahead size, queue editing.
   { auto p=makePlayer("",96); p->playContext("ctx",paths,0,0); CHECK(waitFor([&]{return p->state()=="playing"&&p->queue()->rowCount()>=7;}));
@@ -194,5 +204,40 @@ int main(int argc,char**argv){
     { lyric::ui::SeriesController again(v.get(),"/tmp/ctl_series.ini"); again.setProbe([](const std::string&){ return std::optional<lyric::series::MediaInfo>(); }); CHECK(again.folders()==QStringList{"/tmp/ctl_series"}); // folders persist
       CHECK(waitFor([&]{ return again.hasSeries(); },20000)); again.waitForScan(); }
   }
+  // 14) OS media integration with a recording backend: what the OS is told, and commands routed to the right controller.
+  { struct Rec: lyric::ui::IOsMediaBackend { std::vector<lyric::ui::MediaState> updates; CommandHandler h; PositionProvider pos;
+      std::string name() const override { return "Fake"; } bool active() const override { return true; } std::string description() const override { return "fake"; }
+      void setCommandHandler(CommandHandler x) override { h=x; } void setPositionProvider(PositionProvider x) override { pos=x; } void update(const lyric::ui::MediaState& s) override { updates.push_back(s); } };
+    auto p=makePlayer("",96); auto rec=std::make_unique<Rec>(); Rec* r=rec.get();
+    std::filesystem::remove("/tmp/ctl_video3.sqlite3"); auto f=std::make_unique<lyric::testing::FakeVideoBackend>(); auto* fake=f.get(); auto v=std::make_unique<lyric::ui::VideoController>(std::move(f)); v->attachSurface(1);
+    lyric::ui::OsMediaIntegration media(p.get(),v.get(),std::move(rec)); CHECK(media.backendName()=="Fake"); CHECK(media.active());
+    CHECK(!r->updates.empty() && !r->updates.back().hasTrack);
+    p->playContext("os",paths,0,0); CHECK(waitFor([&]{ media.refresh(); return r->updates.back().hasTrack&&r->updates.back().playing; }));
+    CHECK(r->updates.back().title=="Song0"); CHECK(r->updates.back().canNext); CHECK(r->updates.back().durationUs>2500000); CHECK(r->updates.back().artist=="A");
+    const size_t n=r->updates.size(); media.refresh(); CHECK(r->updates.size()==n); // nothing changed: nothing pushed
+    r->h({lyric::ui::MediaCommandKind::PlayPause,0,0}); CHECK(waitFor([&]{ return !p->playing(); },5000));
+    r->h({lyric::ui::MediaCommandKind::Play,0,0}); CHECK(waitFor([&]{ return p->playing(); },5000));
+    r->h({lyric::ui::MediaCommandKind::Pause,0,0}); CHECK(waitFor([&]{ return !p->playing(); },5000)); r->h({lyric::ui::MediaCommandKind::Play,0,0}); CHECK(waitFor([&]{ return p->playing(); },5000));
+    r->h({lyric::ui::MediaCommandKind::Next,0,0}); CHECK(waitFor([&]{ return p->title()=="Song1"; },5000)); CHECK(waitFor([&]{ media.refresh(); return r->updates.back().title=="Song1"; }));
+    r->h({lyric::ui::MediaCommandKind::SeekTo,1500000,0}); CHECK(waitFor([&]{ return p->position()>=1.4; },5000)); CHECK(r->pos()>=1400000);
+    r->h({lyric::ui::MediaCommandKind::SetVolume,0,0.3}); CHECK(waitFor([&]{ return std::abs(p->volume()-0.3)<1e-6; },3000));
+    // a video, when open, takes over both directions
+    v->open("/tmp/ctl_media/a.mkv"); for(int i=0;i<3;++i) v->tick(); CHECK(waitFor([&]{ media.refresh(); return r->updates.back().title=="a"; },3000)); CHECK(r->updates.back().trackId.rfind("video:",0)==0);
+    CHECK(waitFor([&]{ media.refresh(); return r->updates.back().playing; },3000));
+    r->h({lyric::ui::MediaCommandKind::PlayPause,0,0}); CHECK(waitFor([&]{ return !v->playing(); },3000));
+    fake->advance(100); v->tick(); r->h({lyric::ui::MediaCommandKind::SeekBy,5000000,0}); CHECK(waitFor([&]{ return v->position()>104.0; },3000)); CHECK(r->pos()>104000000);
+    v->close(); CHECK(waitFor([&]{ media.refresh(); return r->updates.back().title=="Song1"||r->updates.back().title=="Song2"; },3000));
+    lyric::ui::OsMediaIntegration none(p.get(),nullptr,nullptr); std::cout<<"platform backend: "<<none.backendName().toStdString()<<" active="<<none.active()<<"\n"; }
+  // 15) Plugin manager screen model: finds libraries, reports the broken one, remembers the switch, feeds the engine.
+  { namespace fs=std::filesystem; fs::remove_all("/tmp/ctl_plugins"); fs::create_directories("/tmp/ctl_plugins"); fs::remove("/tmp/ctl_plugins.ini");
+    fs::copy_file("/tmp/core/tp/tp.so","/tmp/ctl_plugins/a_good.so"); fs::copy_file("/tmp/core/tp/tpbad.so","/tmp/ctl_plugins/b_bad.so");
+    QString goodName;
+    { auto p=makePlayer(""); lyric::ui::PluginController pc(p.get(),"/tmp/ctl_plugins","/tmp/ctl_plugins.ini");
+      CHECK(pc.plugins().size()==2); auto a=pc.plugins()[0].toMap(), b=pc.plugins()[1].toMap(); CHECK(a["loaded"].toBool()); CHECK(a["active"].toBool()); CHECK(a["type"]=="Audio filter"); CHECK(!b["loaded"].toBool()); CHECK(!b["error"].toString().isEmpty());
+      CHECK(pc.summary().contains("1 of 2")); CHECK(pc.streamSchemes().contains("file")); goodName=a["name"].toString();
+      pc.setEnabled(goodName,false); CHECK(!pc.plugins()[0].toMap()["enabled"].toBool()); CHECK(!pc.plugins()[0].toMap()["active"].toBool()); }
+    { auto p=makePlayer(""); lyric::ui::PluginController again(p.get(),"/tmp/ctl_plugins","/tmp/ctl_plugins.ini"); CHECK(!again.plugins()[0].toMap()["enabled"].toBool()); // remembered
+      again.setEnabled(goodName,true); CHECK(again.plugins()[0].toMap()["active"].toBool()); again.rescan(); CHECK(again.plugins()[0].toMap()["enabled"].toBool()); }
+    { auto p=makePlayer(""); lyric::ui::PluginController empty(p.get(),"/tmp/ctl_plugins_none","/tmp/ctl_plugins2.ini"); CHECK(empty.plugins().isEmpty()); CHECK(fs::exists("/tmp/ctl_plugins_none")); } }
   std::cout<<(failures?"FAILURES: ":"ALL OK ")<<failures<<"\n"; return failures?1:0;
 }

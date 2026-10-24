@@ -61,7 +61,6 @@ private:
 
     static double runBiquad(const Coefficients& c, std::array<double, 2>& z, double x);
 
-    int sampleRate_;
     int channelCount_;
     Coefficients shelf_;
     Coefficients highpass_;

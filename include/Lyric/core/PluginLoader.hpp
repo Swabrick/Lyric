@@ -71,7 +71,7 @@ private:
 
     std::shared_ptr<LoadedPlugin> plugin_;  // keeps the library loaded
     void* instance_;
-    int channelCount_;
+    [[maybe_unused]] int channelCount_;  // kept for filters that need the layout later
 };
 
 } // namespace lyric::core

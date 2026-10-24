@@ -9,6 +9,8 @@ add_library(lyric_series STATIC
     SeriesLibrary.cpp
 )
 
+lyric_enable_warnings(lyric_series)
+
 target_include_directories(lyric_series
     PUBLIC
         ${CMAKE_SOURCE_DIR}/include

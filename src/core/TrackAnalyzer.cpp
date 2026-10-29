@@ -138,6 +138,9 @@ TrackAnalysis TrackAnalyzer::finish() {
 
 std::optional<TrackAnalysis> analyzeFile(const std::string& path,
                                          const std::function<bool()>& shouldContinue) {
+    if (AudioDecoder::isRemote(path)) {
+        return std::nullopt;  // a streamed song is not fetched a second time just to measure it
+    }
     AudioDecoder decoder;
     AudioDecoder::StreamInfo info;
     std::unique_ptr<TrackAnalyzer> analyzer;

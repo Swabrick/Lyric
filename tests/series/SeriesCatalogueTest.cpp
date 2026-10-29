@@ -1,4 +1,5 @@
 #include "Lyric/series/SeriesCatalogue.hpp"
+#include "Lyric/core/PathUtil.hpp"
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -181,4 +182,24 @@ TEST(SeriesCatalogueTest, FormatsNumberRanges) {
     EXPECT_EQ(formatNumberRanges({}), "");
     EXPECT_EQ(formatNumberRanges({4}), "4");
     EXPECT_EQ(formatNumberRanges({1, 2, 3, 7, 9, 10}), "1-3, 7, 9-10");
+}
+
+// Folders and files with accented letters are read from disk and filed without throwing (on
+// Windows, converting such a path to a narrow string used to throw and end the program).
+TEST(SeriesCatalogueTest, ScansAFolderWhoseNamesHaveAccentedLetters) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / lyric::core::pathFromUtf8("lyric_catalogue_t\xC3\xA9st");
+    fs::remove_all(root);
+    const fs::path season = root / lyric::core::pathFromUtf8("Se\xC3\xB1or Dram\xC3\xA9") / "Season 1";
+    fs::create_directories(season);
+    for (const char* name : {"Se\xC3\xB1or Dram\xC3\xA9 S01E01.mkv", "Se\xC3\xB1or Dram\xC3\xA9 S01E02.mkv"}) {
+        std::ofstream(season / lyric::core::pathFromUtf8(name)) << "x";
+    }
+    SeriesCatalogue catalogue;
+    std::size_t added = 0;
+    ASSERT_NO_THROW(added = catalogue.scanDirectory(root));
+    EXPECT_EQ(added, 2u);
+    ASSERT_EQ(catalogue.shows().size(), 1u);
+    EXPECT_EQ(catalogue.shows().begin()->second.name, "Se\xC3\xB1or Dram\xC3\xA9");
+    fs::remove_all(root);
 }

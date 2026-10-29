@@ -1,4 +1,5 @@
 #include "Lyric/series/SeriesCatalogue.hpp"
+#include "Lyric/core/PathUtil.hpp"
 
 #include "Lyric/series/FilenameParser.hpp"
 
@@ -14,7 +15,7 @@ bool isVideoFile(const std::filesystem::path& path) {
     static const std::vector<std::string> kExtensions = {
         ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".wmv", ".flv", ".ts", ".mpg", ".mpeg"};
 
-    std::string extension = path.extension().string();
+    std::string extension = lyric::core::pathToUtf8(path.extension());
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return std::find(kExtensions.begin(), kExtensions.end(), extension) != kExtensions.end();
@@ -27,7 +28,7 @@ SeriesCatalogue::SeriesCatalogue() = default;
 SeriesCatalogue::SeriesCatalogue(Options options) : options_(options) {}
 
 bool SeriesCatalogue::addFile(const std::string& path) {
-    const std::filesystem::path fsPath(path);
+    const std::filesystem::path fsPath = lyric::core::pathFromUtf8(path);
 
     const auto parsed = parseFilename(path);
     if (!parsed) {
@@ -38,7 +39,7 @@ bool SeriesCatalogue::addFile(const std::string& path) {
     // Folder layout, used as a fallback for whatever the filename lacks:
     //   <Show>/<Season N>/file.mkv   or   <Show>/file.mkv
     const std::filesystem::path parent = fsPath.parent_path();
-    const std::string parentName = parent.filename().string();
+    const std::string parentName = lyric::core::pathToUtf8(parent.filename());
     const std::optional<int> folderSeason = parseSeasonFolder(parentName);
 
     // --- Season ---
@@ -56,7 +57,7 @@ bool SeriesCatalogue::addFile(const std::string& path) {
     std::string showName = parsed->showName;
     if (showName.empty()) {
         const std::string folderName =
-            folderSeason ? parent.parent_path().filename().string() : parentName;
+            folderSeason ? lyric::core::pathToUtf8(parent.parent_path().filename()) : parentName;
         showName = folderName;
     }
     if (showName.empty()) {
@@ -110,7 +111,7 @@ std::size_t SeriesCatalogue::scanDirectory(const std::filesystem::path& root) {
             break;
         }
         if (it->is_regular_file(error) && isVideoFile(it->path())) {
-            files.push_back(it->path().string());
+            files.push_back(lyric::core::pathToUtf8(it->path()));
         }
     }
 

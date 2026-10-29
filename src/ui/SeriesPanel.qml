@@ -5,6 +5,7 @@ import QtQuick
 Item {
     id: root
 
+    property string query: ""    // the search box: narrows the list of shows
     property var series          // SeriesController
     property var video           // VideoController
     property string openShow: ""
@@ -101,7 +102,11 @@ Item {
             clip: true
             spacing: 2
             boundsBehavior: Flickable.StopAtBounds
-            model: root.series ? root.series.shows : []
+            model: {
+                const shows = root.series ? root.series.shows : []
+                const q = root.query.trim().toLowerCase()
+                return q.length === 0 ? shows : shows.filter(s => String(s.name).toLowerCase().indexOf(q) >= 0)
+            }
             header: Text {
                 height: 30
                 visible: showList.count > 0

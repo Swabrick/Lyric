@@ -54,7 +54,7 @@ Panel {
             }
             Text {
                 width: parent.width
-                text: root.player ? root.player.artist : ""
+                text: root.player ? root.player.artist + (root.player.onlineMode ? "  \u2022  " + qsTr("Online") : "") : ""
                 elide: Text.ElideRight
                 color: Theme.textTertiary
                 font.family: Theme.fontFamily

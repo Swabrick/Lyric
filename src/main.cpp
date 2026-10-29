@@ -14,6 +14,8 @@
 #include "GlassController.hpp"
 #include "OsMediaIntegration.hpp"
 #include "PluginController.hpp"
+#include "YouTubeController.hpp"
+#include "Lyric/core/AudioDecoder.hpp"
 
 #include <QByteArray>
 #include <QDir>
@@ -25,9 +27,43 @@
 #include <QQmlApplicationEngine>
 #include <QStandardPaths>
 #include <QUrl>
+#include <QNetworkInformation>
+#include <QSurfaceFormat>
 #include <QVariant>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <cstdio>
+#endif
+
 namespace {
+
+#ifdef _WIN32
+// lyric.exe is a GUI program (no console window of its own). Started from a terminal,
+// connect its output to that terminal so qDebug()/std::cerr stay visible there. When
+// output is already redirected (to a file or a pipe) it is left alone.
+void attachToParentConsole() {
+    const auto missing = [](DWORD which) {
+        const HANDLE h = GetStdHandle(which);
+        return h == nullptr || h == INVALID_HANDLE_VALUE;
+    };
+    const bool needOut = missing(STD_OUTPUT_HANDLE);
+    const bool needErr = missing(STD_ERROR_HANDLE);
+    if (!needOut && !needErr) {
+        return;
+    }
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+        return;  // started by double-click / Explorer: no terminal to print to
+    }
+    if (needOut) {
+        std::freopen("CONOUT$", "w", stdout);
+    }
+    if (needErr) {
+        std::freopen("CONOUT$", "w", stderr);
+    }
+}
+#endif
 
 // The runtime-DLL copy step puts Qt's DLLs next to lyric.exe, but Qt also
 // needs its QML modules and platform plugin from its install tree. CMake
@@ -48,7 +84,15 @@ void pointQtAtItsInstallTree() {
 } // namespace
 
 int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    attachToParentConsole();
+#endif
     pointQtAtItsInstallTree();
+    // 4x multisampling for the whole window: it is what smooths the edges of the vector icons
+    // (they are drawn straight to the window, so they stay sharp on scaled displays).
+    QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+    format.setSamples(4);
+    QSurfaceFormat::setDefaultFormat(format);
 
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("Lyric"));
@@ -76,6 +120,13 @@ int main(int argc, char* argv[]) {
     // Third-party plugins live in <app data>/plugins; the on/off choices are remembered by name.
     lyric::ui::PluginController plugins(&player, QDir(dataDir).filePath(QStringLiteral("plugins")), QDir(dataDir).filePath(QStringLiteral("plugins.ini")));
 
+    // Discover: the YouTube-style feed, streaming and downloads. Streamed songs are opened through the
+    // stream registry as "yt://<video id>"; the decoder looks addresses up there.
+    lyric::ui::YouTubeController youtube(&player, &library, &series, QDir(dataDir).filePath(QStringLiteral("youtube.ini")),
+                                         QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    plugins.streams().registerScheme("yt", [resolver = youtube.sharedResolver()](const std::string& uri) { return resolver->open(uri); });
+    lyric::core::AudioDecoder::setStreamRegistry(&plugins.streams());
+
     // Module 6: media keys / MPRIS (reports which one is active in Settings).
     lyric::ui::OsMediaIntegration media(&player, &video, nullptr);
 
@@ -87,6 +138,12 @@ int main(int argc, char* argv[]) {
         QQuickWindow::setDefaultAlphaBuffer(true);  // translucent pixels need an alpha channel
     }
 
+    // Open on Home when offline, and where the last session ended when online.
+    bool startOnline = true;
+    if (QNetworkInformation::loadDefaultBackend()) {
+        startOnline = QNetworkInformation::instance()->reachability() == QNetworkInformation::Reachability::Online;
+    }
+
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("cover"), new lyric::ui::CoverImageProvider);  // engine owns it
     engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)},
@@ -96,7 +153,9 @@ int main(int argc, char* argv[]) {
                                  {QStringLiteral("series"), QVariant::fromValue(&series)},
                                  {QStringLiteral("glass"), QVariant::fromValue(&glass)},
                                  {QStringLiteral("media"), QVariant::fromValue(&media)},
-                                 {QStringLiteral("plugins"), QVariant::fromValue(&plugins)}});
+                                 {QStringLiteral("plugins"), QVariant::fromValue(&plugins)},
+                                 {QStringLiteral("youtube"), QVariant::fromValue(&youtube)},
+                                 {QStringLiteral("startOnline"), startOnline}});
 
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,

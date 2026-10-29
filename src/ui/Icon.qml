@@ -20,9 +20,9 @@ Item {
         height: 24
         scale: root.size / 24
         transformOrigin: Item.TopLeft
+        // Drawn straight to the window at the icon's real size (no intermediate texture, which gets
+        // stretched on scaled displays); edges are smoothed by the window's multisampling (main.cpp).
         antialiasing: true
-        layer.enabled: true
-        layer.samples: 4
 
         ShapePath {
             strokeColor: root.color

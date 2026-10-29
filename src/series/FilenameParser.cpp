@@ -1,4 +1,5 @@
 #include "Lyric/series/FilenameParser.hpp"
+#include "Lyric/core/PathUtil.hpp"
 
 #include <cctype>
 #include <filesystem>
@@ -109,7 +110,7 @@ int toInt(const std::string& digits) {
 } // namespace
 
 std::optional<ParsedEpisode> parseFilename(const std::string& filenameOrPath) {
-    const std::string name = std::filesystem::path(filenameOrPath).filename().string();
+    const std::string name = lyric::core::pathToUtf8(lyric::core::pathFromUtf8(filenameOrPath).filename());
 
     for (const Pattern& pattern : patterns()) {
         std::smatch match;

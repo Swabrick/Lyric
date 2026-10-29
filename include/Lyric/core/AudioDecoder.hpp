@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Lyric/core/IInputStream.hpp"
+#include "Lyric/core/InputStreamRegistry.hpp"
 
 #include <functional>
 #include <memory>
@@ -32,6 +33,13 @@ public:
     /// CHANNEL in this block (the buffer holds sampleCount * channelCount
     /// floats total, interleaved).
     using SampleCallback = std::function<void(const float* interleaved, int sampleCount)>;
+
+    /// Where "scheme://..." addresses are opened (e.g. "yt://" for a streamed song). Set once at
+    /// start-up; the registry must outlive every decode. Plain paths and "file://" never need it.
+    static void setStreamRegistry(const InputStreamRegistry* registry);
+
+    /// True if `path` is an address opened through the stream registry rather than a local file.
+    static bool isRemote(const std::string& path);
 
     AudioDecoder();
     ~AudioDecoder();  // defined in the .cpp, where Impl is a complete type

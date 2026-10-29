@@ -33,6 +33,10 @@ class SeriesController : public QObject {
     Q_PROPERTY(QString summary READ summary NOTIFY seriesChanged)             // "10 shows, 154 episodes, 7 missing"
     Q_PROPERTY(QVariantList shows READ shows NOTIFY seriesChanged)
     Q_PROPERTY(bool hasSeries READ hasSeries NOTIFY seriesChanged)
+    /// Where the videos are stored: one entry per video folder, {path, name, kind: "video", count,
+    /// items: [...]}. An item is {kind: "show", title, subtitle, name, resumePath} for a series or
+    /// {kind: "movie", title, subtitle, path} for a video whose name is not an episode number (Home).
+    Q_PROPERTY(QVariantList videoLocations READ videoLocations NOTIFY seriesChanged)
 
 public:
     /// `settingsPath` keeps the folder list; `video` plays the episodes.
@@ -47,6 +51,7 @@ public:
     double scanProgress() const { return progress_; }
     QString summary() const { return summary_; }
     QVariantList shows() const { return shows_; }
+    QVariantList videoLocations() const { return videoLocations_; }
     bool hasSeries() const { return !shows_.isEmpty(); }
 
     /// The detail of one show: {name, seasons: [{number, title, missingText, anomalyCount, rows: [...]}]}.
@@ -92,6 +97,7 @@ private:
 
     std::shared_ptr<const lyric::series::SeriesSnapshot> snapshot_;
     QVariantList shows_;
+    QVariantList videoLocations_;
     QString summary_;
 
     std::thread worker_;

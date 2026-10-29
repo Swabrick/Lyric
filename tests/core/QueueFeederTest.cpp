@@ -304,3 +304,51 @@ TEST(QueueFeederTest, NoContextMeansNothingToQueue) {
     EXPECT_FALSE(feeder.firstTrack().has_value());
     EXPECT_TRUE(feeder.take(3, "x").empty());
 }
+
+// ---- Online contexts: streamed songs only ----------------------------------------
+
+TEST(QueueFeederTest, AnOnlineContextNeverFallsBackToTheLocalLibrary) {
+    ContextDeck deck(":memory:", 1);
+    QueueFeeder feeder(deck);
+    feeder.setAutoplay(true, [] { return Strings{"local1", "local2", "local3"}; });
+    feeder.setContext("online:session", Strings{"yt://a", "yt://b"}, 0, false);
+    ASSERT_TRUE(feeder.contextIsOnline());
+    EXPECT_EQ(feeder.firstTrack(), "yt://a");
+    EXPECT_EQ(feeder.take(5, "yt://a"), (Strings{"yt://b"}));
+    EXPECT_TRUE(feeder.take(5, "yt://b").empty()) << "when the online songs run out it waits for more; it never plays local files";
+    EXPECT_FALSE(feeder.autoplayActive());
+}
+
+TEST(QueueFeederTest, AnOnlineContextCanBeExtendedWhileItPlays) {
+    ContextDeck deck(":memory:", 1);
+    QueueFeeder feeder(deck);
+    feeder.setContext("online:session", Strings{"yt://a"}, 0, false);
+    EXPECT_EQ(feeder.firstTrack(), "yt://a");
+    EXPECT_TRUE(feeder.take(3, "yt://a").empty());
+    feeder.appendPaths(Strings{"yt://b", "yt://c"});
+    EXPECT_EQ(feeder.take(3, "yt://a"), (Strings{"yt://b", "yt://c"}));
+    EXPECT_EQ(feeder.lastPathOfContext(), "yt://c");
+}
+
+TEST(QueueFeederTest, ShuffleIsIgnoredForOnlineSongsAndLeavesNothingInTheDeck) {
+    ContextDeck deck(":memory:", 1);
+    QueueFeeder feeder(deck);
+    feeder.setContext("online:session", Strings{"yt://a", "yt://b", "yt://c"}, 0, true);
+    EXPECT_FALSE(feeder.shuffle()) << "streamed songs are played in order";
+    EXPECT_EQ(feeder.firstTrack(), "yt://a");
+    feeder.setShuffle(true, "yt://a");
+    EXPECT_FALSE(feeder.shuffle());
+    EXPECT_EQ(feeder.take(5, "yt://a"), (Strings{"yt://b", "yt://c"}));
+    EXPECT_EQ(deck.unplayedCount("online:session"), 0u) << "nothing about streamed songs is remembered by the shuffle history";
+}
+
+TEST(QueueFeederTest, AppendingToALocalContextIsIgnored) {
+    ContextDeck deck(":memory:", 1);
+    QueueFeeder feeder(deck);
+    feeder.setContext("album", tracks(2), 0, false);
+    feeder.appendPaths(Strings{"x"});
+    EXPECT_EQ(feeder.lastPathOfContext(), "x") << "in-order contexts may be extended";
+    feeder.setContext("album2", tracks(2), 0, true);
+    feeder.appendPaths(Strings{"y"});
+    EXPECT_NE(feeder.lastPathOfContext(), "y") << "a shuffled deck is not extended this way";
+}

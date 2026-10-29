@@ -26,11 +26,13 @@ add_library(lyric_core STATIC
     AudioEngine.cpp
     Sha256.cpp
     TrackIdentity.cpp
+    LocalBrowse.cpp
     ShuffleDatabase.cpp
     ShuffleEngine.cpp
     ContextDeck.cpp
     PluginManager.cpp
     InputStreamRegistry.cpp
+    HttpInputStream.cpp
     QueueFeeder.cpp
     SettingsStore.cpp
     ${CMAKE_SOURCE_DIR}/third_party/miniaudio/miniaudio_impl.cpp

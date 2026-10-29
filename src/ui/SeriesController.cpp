@@ -2,6 +2,7 @@
 
 #include "VideoController.hpp"
 
+#include "Lyric/core/LocalBrowse.hpp"
 #include "Lyric/core/PathUtil.hpp"
 
 #include <QDir>
@@ -268,6 +269,61 @@ void SeriesController::rebuildCards() {
         }
     }
     shows_ = cards;
+
+    // The same videos arranged by where they are stored: every video folder with its series and
+    // its movies (video files whose names carry no season / episode numbers).
+    videoLocations_.clear();
+    if (snapshot_) {
+        for (const QString& folder : std::as_const(folders_)) {
+            const std::string root = utf8(folder);
+            QVariantList items;
+            for (const auto& show : snapshot_->shows) {
+                const bool inside = std::any_of(show.seasons.begin(), show.seasons.end(), [&](const auto& season) {
+                    return std::any_of(season.episodes.begin(), season.episodes.end(),
+                                       [&](const auto& e) { return lyric::core::isUnderFolder(e.path, root); });
+                });
+                if (!inside) {
+                    continue;
+                }
+                QVariantMap item;
+                item[QStringLiteral("kind")] = QStringLiteral("show");
+                item[QStringLiteral("title")] = fromUtf8(show.name);
+                item[QStringLiteral("name")] = fromUtf8(show.name);
+                item[QStringLiteral("subtitle")] = tr("%n episode(s)", "", show.episodeCount) + QStringLiteral(" \u2022 ") +
+                                                    tr("%n season(s)", "", static_cast<int>(show.seasons.size()));
+                item[QStringLiteral("resumePath")] = resumePathFor(show);
+                items << item;
+            }
+            std::vector<std::string> movies;
+            for (const std::string& file : snapshot_->unparsed) {
+                if (lyric::core::isUnderFolder(file, root)) {
+                    movies.push_back(file);
+                }
+            }
+            std::sort(movies.begin(), movies.end());
+            for (const std::string& file : movies) {
+                const QString path = fromUtf8(file);
+                QString title = QFileInfo(path).completeBaseName();
+                title.replace(QLatin1Char('.'), QLatin1Char(' ')).replace(QLatin1Char('_'), QLatin1Char(' '));
+                QVariantMap item;
+                item[QStringLiteral("kind")] = QStringLiteral("movie");
+                item[QStringLiteral("title")] = title.simplified();
+                item[QStringLiteral("subtitle")] = QFileInfo(path).suffix().toUpper();
+                item[QStringLiteral("path")] = path;
+                items << item;
+            }
+            if (items.isEmpty()) {
+                continue;
+            }
+            QVariantMap location;
+            location[QStringLiteral("path")] = folder;
+            location[QStringLiteral("name")] = QFileInfo(folder).fileName().isEmpty() ? folder : QFileInfo(folder).fileName();
+            location[QStringLiteral("kind")] = QStringLiteral("video");
+            location[QStringLiteral("count")] = static_cast<int>(items.size());
+            location[QStringLiteral("items")] = items;
+            videoLocations_ << location;
+        }
+    }
     if (cards.isEmpty()) {
         summary_ = folders_.isEmpty() ? tr("Add a folder with your shows to get started.") : tr("No episodes found yet.");
     } else {

@@ -54,7 +54,7 @@ Item {
                 id: blurLoader
                 anchors.fill: parent
                 active: root.blur
-                source: "ArtworkBlur.qml"
+                source: "../ArtworkBlur.qml"
                 opacity: 0.9
             }
             Binding {

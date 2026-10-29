@@ -43,6 +43,13 @@ class LibraryController : public QObject {
     Q_PROPERTY(lyric::ui::RecordListModel* artists READ artists CONSTANT)
     Q_PROPERTY(lyric::ui::RecordListModel* songs READ songs CONSTANT)
     Q_PROPERTY(lyric::ui::RecordListModel* playlists READ playlists CONSTANT)  // sidebar: "Liked Songs" first
+    /// The same rows as `playlists`, for the Playlists screen's grid: the search box narrows this copy,
+    /// so the sidebar and the "Add to playlist" menu keep listing every playlist.
+    Q_PROPERTY(lyric::ui::RecordListModel* playlistGrid READ playlistGrid CONSTANT)
+    Q_PROPERTY(lyric::ui::RecordListModel* suggestions READ suggestions CONSTANT)  // songs to try next (Discover)
+    /// Where the music is stored: one entry per music folder, {path, name, kind: "music", count,
+    /// items: [{kind: "folder", title, subtitle, cover, path, recursive}]} (Home).
+    Q_PROPERTY(QVariantList musicLocations READ musicLocations NOTIFY libraryChanged)
 
     // Search
     Q_PROPERTY(QString searchQuery READ searchQuery NOTIFY searchChanged)
@@ -53,7 +60,7 @@ class LibraryController : public QObject {
 
     // The album / artist / playlist currently opened
     Q_PROPERTY(lyric::ui::RecordListModel* detailTracks READ detailTracks CONSTANT)
-    Q_PROPERTY(QString detailKind READ detailKind NOTIFY detailChanged)  // "", "album", "artist", "playlist", "liked"
+    Q_PROPERTY(QString detailKind READ detailKind NOTIFY detailChanged)  // "", "album", "artist", "playlist", "liked", "folder"
     Q_PROPERTY(QString detailTitle READ detailTitle NOTIFY detailChanged)
     Q_PROPERTY(QString detailSubtitle READ detailSubtitle NOTIFY detailChanged)
     Q_PROPERTY(QString detailCover READ detailCover NOTIFY detailChanged)
@@ -84,6 +91,9 @@ public:
     RecordListModel* artists() const { return artists_; }
     RecordListModel* songs() const { return songs_; }
     RecordListModel* playlists() const { return playlists_; }
+    RecordListModel* playlistGrid() const { return playlistGrid_; }
+    RecordListModel* suggestions() const { return suggestions_; }
+    QVariantList musicLocations() const { return musicLocations_; }
     QString searchQuery() const { return searchQuery_; }
     RecordListModel* searchSongs() const { return searchSongs_; }
     RecordListModel* searchArtists() const { return searchArtists_; }
@@ -132,6 +142,9 @@ public slots:
     void openAlbum(const QString& album, const QString& artist);
     void openArtist(const QString& artist);
     void openPlaylist(qint64 id);  ///< id -1 = Liked Songs
+    /// A folder of music as a detail view. `recursive` false = only the songs directly in it.
+    void openFolder(const QString& folder, bool recursive = true);
+    void playFolder(const QString& folder, bool recursive = true, bool shuffled = false);
     void closeDetail();
 
     // ---- Likes ----
@@ -145,6 +158,9 @@ public slots:
     void deletePlaylist(qint64 id);
     void addToPlaylist(qint64 id, const QString& path);
     void removeFromPlaylist(qint64 id, const QString& path);
+
+    /// Removes the search narrowing from every list (the search box was cleared or the screen changed).
+    void clearFilters();
 
     /// Re-reads every list from the database (after a scan, a like, a play, ...).
     void refresh();
@@ -167,6 +183,7 @@ private:
     void refreshRecent();
     void reloadDetail();
     void setDetail(const QString& kind, const QString& title, const QString& subtitle, const QString& coverPath, qint64 id);
+    std::vector<lyric::core::LibraryTrack> folderTracks(const QString& folder, bool recursive) const;
     QVariantMap trackRow(const lyric::core::LibraryTrack& track, int number) const;
     QVector<QVariantMap> trackRows(const std::vector<lyric::core::LibraryTrack>& tracks) const;
     QStringList pathsOf(const std::vector<lyric::core::LibraryTrack>& tracks) const;
@@ -193,6 +210,11 @@ private:
     RecordListModel* artists_;
     RecordListModel* songs_;
     RecordListModel* playlists_;
+    RecordListModel* playlistGrid_;
+    RecordListModel* suggestions_;
+    QVariantList musicLocations_;
+    QString detailFolder_;
+    bool detailFolderRecursive_ = true;
     RecordListModel* searchSongs_;
     RecordListModel* searchArtists_;
     RecordListModel* searchAlbums_;

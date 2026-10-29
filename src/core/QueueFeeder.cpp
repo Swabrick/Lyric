@@ -17,7 +17,7 @@ void QueueFeeder::setContext(std::string key, std::vector<std::string> paths, in
     paths_ = std::move(paths);
     startIndex_ = startIndex;
     cursor_ = 0;
-    shuffle_ = shuffle;
+    shuffle_ = shuffle && !isOnlineKey(key_);  // streamed songs are not kept in the shuffle history
     autoplayActive_ = false;
     if (shuffle_) {
         deck_.sync(key_, paths_);
@@ -71,8 +71,8 @@ void QueueFeeder::setAutoplay(bool enabled, LibraryProvider provider) {
 void QueueFeeder::setShuffle(bool on, const std::string& currentIn) {
     // The player may not have registered the first track as audible yet; the one we handed out is then the current one.
     const std::string& current = currentIn.empty() ? lastStarted_ : currentIn;
-    if (!hasContext() || autoplayActive_) {
-        shuffle_ = on;
+    if (!hasContext() || autoplayActive_ || isOnlineKey(key_)) {
+        shuffle_ = on && !isOnlineKey(key_);
         return;
     }
     if (on == shuffle_) {
@@ -93,8 +93,15 @@ void QueueFeeder::setShuffle(bool on, const std::string& currentIn) {
     }
 }
 
+void QueueFeeder::appendPaths(const std::vector<std::string>& more) {
+    if (!hasContext() || shuffle_) {
+        return;
+    }
+    paths_.insert(paths_.end(), more.begin(), more.end());
+}
+
 std::optional<std::string> QueueFeeder::nextFromAutoplay() {
-    if (!autoplay_ || !library_) {
+    if (isOnlineKey(key_) || !autoplay_ || !library_) {  // online listening never turns into the local library
         return std::nullopt;
     }
     if (!autoplayActive_) {

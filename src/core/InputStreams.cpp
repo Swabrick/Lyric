@@ -1,4 +1,5 @@
 #include "Lyric/core/InputStreams.hpp"
+#include "Lyric/core/PathUtil.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -42,7 +43,7 @@ std::unique_ptr<FileInputStream> FileInputStream::open(const std::filesystem::pa
     stream->length_ = static_cast<std::int64_t>(end);
     stream->file_.seekg(0, std::ios::beg);
 
-    stream->name_ = path.filename().string();
+    stream->name_ = pathToUtf8(path.filename());
     return stream;
 }
 

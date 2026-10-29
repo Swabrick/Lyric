@@ -12,6 +12,7 @@ PageFrame {
     property var glass
     property var media
     property var plugins
+    property var youtube
     title: qsTr("Settings")
     hasSide: false
 
@@ -319,6 +320,91 @@ PageFrame {
                         current: page.glass ? page.glass.mode : "solid"
                         onPicked: (v) => page.settings.windowMaterial = v
                     }
+                }
+            }
+
+            // ---- Online: YouTube streaming and downloads ----
+            SettingsSection {
+                title: qsTr("Online (YouTube)")
+                subtitle: page.youtube ? page.youtube.toolStatus : ""
+                visible: page.youtube !== undefined && page.youtube !== null
+
+                SettingsRow {
+                    label: qsTr("yt-dlp")
+                    hint: page.youtube && page.youtube.extractorFound
+                          ? page.youtube.extractorPath + (page.youtube.extractorVersion.length > 0 ? "  \u2022  " + page.youtube.extractorVersion : "")
+                          : qsTr("Not found. It finds the songs and videos on YouTube; Lyric cannot play or download without it.")
+                    PillButton {
+                        text: !page.youtube ? "" : (page.youtube.toolBusy ? qsTr("Working...") : (page.youtube.extractorFound ? qsTr("Update") : qsTr("Install")))
+                        primary: page.youtube && !page.youtube.extractorFound
+                        enabled: page.youtube && !page.youtube.toolBusy
+                        onClicked: page.youtube.extractorFound ? page.youtube.updateExtractor() : page.youtube.installExtractor()
+                    }
+                }
+                SettingsRow {
+                    label: qsTr("ffmpeg")
+                    hint: page.youtube && page.youtube.ffmpegFound
+                          ? page.youtube.ffmpegPath
+                          : qsTr("Not found. Needed to convert audio, join video with sound and put cover art in files. Install it (winget install ffmpeg) or place ffmpeg.exe next to lyric.exe.")
+                    Text {
+                        text: page.youtube && page.youtube.ffmpegFound ? qsTr("Found") : qsTr("Missing")
+                        color: page.youtube && page.youtube.ffmpegFound ? Theme.accentBright : "#E8C090"
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                    }
+                    PillButton { text: qsTr("Check again"); onClicked: page.youtube.checkTools() }
+                }
+                SettingsRow {
+                    label: qsTr("Streaming")
+                    hint: page.youtube && page.youtube.httpsStreaming
+                          ? qsTr("Songs play while they download.")
+                          : qsTr("This build of FFmpeg cannot open https addresses, so songs cannot be streamed (downloads still work).")
+                    Text {
+                        text: page.youtube && page.youtube.httpsStreaming ? qsTr("Ready") : qsTr("Not available")
+                        color: page.youtube && page.youtube.httpsStreaming ? Theme.accentBright : "#E8C090"
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                    }
+                }
+                SettingsRow {
+                    label: qsTr("Keep playing similar songs")
+                    hint: qsTr("When an online list is about to end, add more songs like the last one (YouTube Music's radio). Online listening never switches to your own library.")
+                    ToggleSwitch { checked: page.youtube ? page.youtube.onlineAutoplay : true; onToggled: (on) => page.youtube.onlineAutoplay = on }
+                }
+                SettingsRow {
+                    label: qsTr("Test online features")
+                    hint: page.youtube && page.youtube.diagnosticReport.length > 0
+                          ? page.youtube.diagnosticReport
+                          : qsTr("Checks yt-dlp, ffmpeg, https, a picture, and how long finding and starting a song takes.")
+                    PillButton {
+                        text: page.youtube && page.youtube.diagnosing ? qsTr("Testing...") : qsTr("Run test")
+                        enabled: page.youtube && !page.youtube.diagnosing
+                        onClicked: page.youtube.diagnose()
+                    }
+                }
+                SettingsRow {
+                    visible: page.youtube && page.youtube.streamLog.length > 0
+                    label: qsTr("Recent streams")
+                    hint: page.youtube ? page.youtube.streamLog.slice(-6).join("\n") : ""
+                }
+                SettingsRow {
+                    label: qsTr("Use a browser's YouTube login")
+                    hint: qsTr("Optional. Lets age-restricted videos play and uses your account's quality. The browser must be signed in to YouTube.")
+                    SegmentedControl {
+                        options: [{ value: "", text: qsTr("None") }, { value: "chrome", text: "Chrome" }, { value: "edge", text: "Edge" }, { value: "firefox", text: "Firefox" }, { value: "brave", text: "Brave" }]
+                        current: page.youtube ? page.youtube.cookiesBrowser : ""
+                        onPicked: (v) => page.youtube.cookiesBrowser = v
+                    }
+                }
+                SettingsRow {
+                    label: qsTr("Downloads folder")
+                    hint: page.youtube ? page.youtube.downloadFolder : ""
+                    PillButton { text: qsTr("Open"); icon: "folder"; onClicked: page.youtube.openDownloadsFolder() }
+                }
+                SettingsRow {
+                    label: qsTr("If Discover shows nothing")
+                    hint: qsTr("Saves exactly what YouTube answered, so the page can be fixed if YouTube changed its format.")
+                    PillButton { text: qsTr("Save feed details"); onClicked: page.youtube.saveFeedDiagnostics() }
                 }
             }
 

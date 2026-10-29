@@ -65,7 +65,11 @@ include(ui/UiModule.cmake)
 # executables together, at the end of the root CMakeLists.txt - see
 # cmake/CopyRuntimeDependencies.cmake for why it's done that way.
 
-# NOTE: we are NOT setting WIN32_EXECUTABLE here yet, so a console window
-# stays open alongside the app - useful for seeing std::cerr/qDebug output
-# while we're still building things out. We'll turn this into a proper
-# windowed app (no console) once logging is routed somewhere else.
+# On Windows lyric.exe is a GUI program: double-clicking it opens only the Lyric
+# window, no console. Started from a terminal it still prints there (main.cpp
+# attaches to the parent console). For a developer build that always shows a
+# console of its own, configure with  -DLYRIC_CONSOLE_WINDOW=ON.
+option(LYRIC_CONSOLE_WINDOW "Windows: give lyric.exe its own console window" OFF)
+if(WIN32 AND NOT LYRIC_CONSOLE_WINDOW)
+    set_target_properties(lyric PROPERTIES WIN32_EXECUTABLE ON)
+endif()

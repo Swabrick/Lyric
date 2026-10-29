@@ -4,7 +4,7 @@
  QML screens (src/ui/*.qml)           Qt controllers (src/ui/*Controller.cpp)       Engine libraries (no Qt)
  ───────────────────────────          ───────────────────────────────────────       ───────────────────────────
  Home, Now Playing, Library,   ◄────► PlayerController   ──► QueueFeeder ► ContextDeck   lyric_core   src/core
- Series, Search, Settings,            LibraryController      (what to queue)  (SQLite)      lyric_visual src/visual
+ Series, Settings,                    LibraryController      (what to queue)  (SQLite)      lyric_visual src/visual
  video page + overlay window          SeriesController   ──► SeriesLibrary                  lyric_series src/series
  idle canvas, mini player             VideoController    ──► VideoSession ► IVideoBackend   lyric_video  src/video
                                       SettingsController ──► SettingsStore                 (MpvPlayer = libmpv)
@@ -48,6 +48,7 @@ mutex-guarded queue, and a lock-free single-producer/single-consumer ring.
 | Regex episode parsing, gaps, quality anomalies | `FilenameParser`, `SeriesCatalogue`, `QualityAnalyzer`, `SeriesLibrary` |
 | K-Means palette, FFT idle canvas, glass | `KMeans`, `SpectrumAnalyzer`, `SpectrumItem`, `IdleCanvas.qml`, `GlassController` |
 | MPRIS / SMTC | `MprisBackend`, `WinMediaKeys`; ADR 0007 (tray icon + pop-ups; SMTC pending) |
+| YouTube feed, streaming, downloads | `YtFeed`, `YtResolver`, `YtDlp`, `YouTubeController`, `HttpInputStream`; ADR 0008 |
 | `IInputStream`, plugin ABI | `IInputStream`, `InputStreamRegistry`, `lyric_plugin.h`, `PluginManager`; ADR 0002 |
 
 ## Extending

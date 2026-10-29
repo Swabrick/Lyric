@@ -11,6 +11,38 @@ live spectrum when you step away.
 2. Go to **Library** and press a song, an album, an artist or a playlist.
 3. For shows, open **Library -> Series** and press **Add video folder**.
 
+The left rail has **Discover** (new things to listen to: mixes, artists, albums and
+suggestions; this is where online content will go), **Home** (your own media, folder by
+folder, as music, movies or series) and **Library**. Under them are **Liked Songs** and
+your own playlists; press **+** next to *Your Playlists* to make a new one.
+
+**Discover** is a YouTube-style home: rows of music (about 60 %) and of general YouTube (about
+40 %). Press a card to play it (it streams, nothing is saved), open an album or playlist to see its
+songs, and use the **...** button (or right-click) for *Play next*, *Add to queue* and *Download...*.
+The box at the top searches YouTube while you are on Discover. The first time, Settings -> Online
+needs **yt-dlp** installed (one button) and, for converting and cover art, **ffmpeg**.
+
+**Downloads** (the panel on the right of Discover): choose audio (Opus, M4A, MP3, FLAC, WAV, OGG,
+AAC, ALAC, with a bit rate for the lossy ones) or video (up to the height you pick, as MKV, MP4 or
+WebM). Files go to `Music\Lyric Downloads` (videos in its `Videos` folder) and then show up on
+Home and in the Library by themselves.
+
+**Online listening stays online.** What you play from Discover is its own list: it plays in order,
+keeps adding songs like the last one (YouTube Music's radio) and never switches to your own library.
+The mini player shows "Online" beside the artist. Settings -> Online has *Keep playing similar songs*,
+*Test online features* (checks each step and how long it takes) and *Recent streams* (what was slow).
+
+While you listen to something from Discover, the queue holds online songs only: when the list is about to
+end, Lyric adds songs like the last one (Settings -> Online -> *Keep playing similar songs*), and it never
+slips into your own library. The mini player says "Online". If a song is slow to start, or pictures are
+missing, Settings -> Online -> *Run test* shows which part is the problem and how long each step takes. Opening Lyric offline starts on Home; online it starts
+where you left off.
+
+**Search** is the box at the top: it narrows what the screen you are on shows. On Home it
+filters your folders and files, in the Library it filters the open tab (or the open album,
+artist or playlist), on Discover it filters what Discover shows. The grey hint in the box
+says what it will search. Changing screen clears it. `Ctrl+F` jumps to the box.
+
 You can also drop audio or video files on the window, or open them from the
 command line: `lyric song.mp3`, `lyric movie.mkv`.
 
@@ -123,6 +155,10 @@ database, `shuffle.sqlite3`, `video_state.sqlite3`, `settings.ini`, `series.ini`
   not a Lyric plugin, missing dependency).
 - **Media keys do nothing:** another program may have taken them; Settings ->
   System media controls says so.
+- **Discover is empty or says it could not load YouTube:** press Refresh; if it stays empty, update yt-dlp
+  (Settings -> Online) and use *Save feed details* to keep what YouTube answered.
+- **A song will not stream:** Settings -> Online shows whether yt-dlp is found and whether this FFmpeg can
+  open https. Some videos are blocked in your country or need a signed-in browser (choose one there).
 - **No track pop-ups on Windows:** they only appear while Lyric is not in front,
   and Windows hides them in Focus Assist / Do Not Disturb. The icon may sit in the
   hidden-icons arrow of the taskbar.

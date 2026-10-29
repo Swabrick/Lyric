@@ -15,4 +15,7 @@ QtObject {
     function openPlaylist(id) { if (host) host.openPlaylist(id) }
     function editProfile() { if (host) host.editProfile() }
     function addSeriesFolder() { if (host) host.addSeriesFolder() }
+    function openMenu(x, y, items) { if (host) host.openMenu(x, y, items) }
+    // A picture on the web, served (and cached on disk) by the image provider.
+    function remote(url) { return url ? "image://cover/" + encodeURIComponent(url) : "" }
 }

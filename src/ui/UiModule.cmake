@@ -42,6 +42,9 @@ set(LYRIC_UI_QML
     TrackRow.qml
     CompactTrackRow.qml
     MediaCard.qml
+    YtRow.qml
+    DownloadRow.qml
+    DownloadDialog.qml
     ArtistBubble.qml
     WideCard.qml
     ContextMenu.qml
@@ -50,8 +53,8 @@ set(LYRIC_UI_QML
     FolderPicker.qml
     DetailView.qml
     PageFrame.qml
+    pages/DiscoverPage.qml
     pages/HomePage.qml
-    pages/SearchPage.qml
     pages/LibraryPage.qml
     pages/PlaylistsPage.qml
     pages/SettingsPage.qml
@@ -148,7 +151,18 @@ target_sources(lyric PRIVATE
     "${LYRIC_UI_DIR}/OsMediaBackend.cpp"
     "${LYRIC_UI_DIR}/OsMediaIntegration.hpp"
     "${LYRIC_UI_DIR}/OsMediaIntegration.cpp"
+    "${LYRIC_UI_DIR}/YtDlp.hpp"
+    "${LYRIC_UI_DIR}/YtDlp.cpp"
+    "${LYRIC_UI_DIR}/YtResolver.hpp"
+    "${LYRIC_UI_DIR}/YtResolver.cpp"
+    "${LYRIC_UI_DIR}/YtFeed.hpp"
+    "${LYRIC_UI_DIR}/YtFeed.cpp"
+    "${LYRIC_UI_DIR}/YouTubeController.hpp"
+    "${LYRIC_UI_DIR}/YouTubeController.cpp"
 )
+# The YouTube feed and the yt-dlp / thumbnail downloads use Qt's network classes.
+find_package(Qt6 REQUIRED COMPONENTS Network)
+target_link_libraries(lyric PRIVATE Qt6::Network)
 target_include_directories(lyric PRIVATE "${LYRIC_UI_DIR}")
 
 qt_add_qml_module(lyric

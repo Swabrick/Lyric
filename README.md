@@ -77,7 +77,7 @@ coverage and the figures reached are in [docs/TESTING.md](docs/TESTING.md).
 |---|---|
 | [User manual](docs/USER_MANUAL.md) | using Lyric |
 | [Architecture overview](docs/ARCHITECTURE.md) | how the pieces fit, where each handout item lives |
-| [ADRs](docs/adr) | 0001 audio/video split - 0002 streams & plugin ABI - 0003 UI - 0004 audio threading - 0005 shuffle decks - 0006 video/GPU - 0007 OS media |
+| [ADRs](docs/adr) | 0001 audio/video split - 0002 streams & plugin ABI - 0003 UI - 0004 audio threading - 0005 shuffle decks - 0006 video/GPU - 0007 OS media - 0008 online content |
 | API reference | `cmake --build build/debug --target docs`, then open `build/debug/docs/html/index.html` |
 
 ## Project structure

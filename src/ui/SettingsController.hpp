@@ -37,6 +37,7 @@ class SettingsController : public QObject {
     // ---- Interface ----
     Q_PROPERTY(double idleSeconds READ idleSeconds WRITE setIdleSeconds NOTIFY changed)  // 0 = never
     Q_PROPERTY(QString windowMaterial READ windowMaterial WRITE setWindowMaterial NOTIFY changed)  // solid | mica | acrylic
+    Q_PROPERTY(QString lastPage READ lastPage WRITE setLastPage NOTIFY lastPageChanged)  // where the app opens when online
     Q_PROPERTY(QString profileName READ profileName WRITE setProfileName NOTIFY changed)
     Q_PROPERTY(QUrl profilePicture READ profilePicture WRITE setProfilePicture NOTIFY changed)
 
@@ -70,6 +71,8 @@ public:
     QString windowMaterial() const { return windowMaterial_; }
     void setWindowMaterial(const QString& material);
     QString profileName() const { return profileName_; }
+    QString lastPage() const { return lastPage_; }
+    void setLastPage(const QString& page);
     void setProfileName(const QString& name);
     QUrl profilePicture() const { return profilePicture_; }
     void setProfilePicture(const QUrl& url);
@@ -86,6 +89,7 @@ public slots:
 
 signals:
     void changed();
+    void lastPageChanged();
 
 private:
     void loadAll();
@@ -110,6 +114,7 @@ private:
     double idleSeconds_ = 20.0;
     QString windowMaterial_ = QStringLiteral("solid");
     QString profileName_;
+    QString lastPage_;
     QUrl profilePicture_;
 };
 

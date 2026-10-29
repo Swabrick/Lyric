@@ -12,11 +12,24 @@ PageFrame {
     property var series
     property var video
     property string filter: "overview"
+    // What the search box holds; it narrows the list on this tab (or the open album / artist).
+    property string query: ""
+    readonly property string searchHint: detailOpen ? qsTr("Search in %1").arg(library ? library.detailTitle : "")
+        : (filter === "albums" ? qsTr("Search albums")
+        : (filter === "artists" ? qsTr("Search artists")
+        : (filter === "songs" ? qsTr("Search songs")
+        : (filter === "series" ? qsTr("Search shows") : qsTr("Search playlists and mixes")))))
 
     readonly property bool detailOpen: library ? (library.detailKind === "album" || library.detailKind === "artist") : false
     readonly property bool hasMusic: library ? library.hasMusic : false
 
     title: detailOpen ? "" : qsTr("Your Library")
+
+    Binding { target: page.library ? page.library.albums : null; property: "filterText"; value: page.query; when: page.visible && !page.detailOpen && page.filter === "albums"; restoreMode: Binding.RestoreNone }
+    Binding { target: page.library ? page.library.artists : null; property: "filterText"; value: page.query; when: page.visible && !page.detailOpen && page.filter === "artists"; restoreMode: Binding.RestoreNone }
+    Binding { target: page.library ? page.library.songs : null; property: "filterText"; value: page.query; when: page.visible && !page.detailOpen && page.filter === "songs"; restoreMode: Binding.RestoreNone }
+    Binding { target: page.library ? page.library.recentlyPlayed : null; property: "filterText"; value: page.query; when: page.visible && !page.detailOpen && page.filter === "overview"; restoreMode: Binding.RestoreNone }
+    Binding { target: page.library ? page.library.mixes : null; property: "filterText"; value: page.query; when: page.visible && !page.detailOpen && page.filter === "overview"; restoreMode: Binding.RestoreNone }
 
     header: Row {
         spacing: 12
@@ -35,6 +48,7 @@ PageFrame {
         visible: page.detailOpen
         library: page.library
         player: page.player
+        query: page.query
         onBackRequested: page.library.closeDetail()
     }
 
@@ -224,6 +238,7 @@ PageFrame {
         visible: !page.detailOpen && page.filter === "series"
         series: page.series
         video: page.video
+        query: page.query
     }
 
     sidePanels: [

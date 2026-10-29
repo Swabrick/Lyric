@@ -1,4 +1,5 @@
 #include "Lyric/core/ShuffleEngine.hpp"
+#include "Lyric/core/PathUtil.hpp"
 #include "Lyric/core/TrackIdentity.hpp"
 
 #include <algorithm>
@@ -44,16 +45,17 @@ int ShuffleEngine::scanFolder(const std::string& folderPath) {
             if (!entry.is_regular_file()) {
                 continue;
             }
-            if (!kAudioExtensions.count(toLower(entry.path().extension().string()))) {
+            if (!kAudioExtensions.count(toLower(pathToUtf8(entry.path().extension())))) {
                 continue;
             }
 
-            auto identity = computeTrackIdentity(entry.path().string());
+            const std::string entryPath = pathToUtf8(entry.path());
+            auto identity = computeTrackIdentity(entryPath);
             if (!identity) {
                 continue;
             }
 
-            auto id = db_.upsertTrack(entry.path().string(), identity->contentHash,
+            auto id = db_.upsertTrack(entryPath, identity->contentHash,
                                        identity->fileId, identity->fileSize);
             if (id < 0) {
                 continue;

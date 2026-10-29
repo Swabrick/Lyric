@@ -1,4 +1,5 @@
 #include "Lyric/core/PluginLoader.hpp"
+#include "Lyric/core/PathUtil.hpp"
 
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
@@ -79,7 +80,7 @@ std::string validate(const LyricPluginDescriptor& d) {
 
 PluginLoadResult loadPlugin(const std::filesystem::path& path) {
     if (!std::filesystem::exists(path)) {
-        return fail("plugin file not found: " + path.string());
+        return fail("plugin file not found: " + lyric::core::pathToUtf8(path));
     }
 
     auto handle = std::make_unique<LoadedPlugin::Handle>();
@@ -88,7 +89,7 @@ PluginLoadResult loadPlugin(const std::filesystem::path& path) {
 #if defined(_WIN32)
     handle->module = LoadLibraryW(path.c_str());
     if (handle->module == nullptr) {
-        return fail("could not load '" + path.string() + "' (Windows error " +
+        return fail("could not load '" + lyric::core::pathToUtf8(path) + "' (Windows error " +
                     std::to_string(GetLastError()) + ")");
     }
     entry = reinterpret_cast<void*>(GetProcAddress(handle->module, LYRIC_PLUGIN_ENTRY_POINT));
@@ -96,13 +97,13 @@ PluginLoadResult loadPlugin(const std::filesystem::path& path) {
     handle->module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (handle->module == nullptr) {
         const char* reason = dlerror();
-        return fail("could not load '" + path.string() + "': " + (reason ? reason : "unknown error"));
+        return fail("could not load '" + lyric::core::pathToUtf8(path) + "': " + (reason ? reason : "unknown error"));
     }
     entry = dlsym(handle->module, LYRIC_PLUGIN_ENTRY_POINT);
 #endif
 
     if (entry == nullptr) {
-        return fail("'" + path.string() + "' is not a Lyric plugin (no " +
+        return fail("'" + lyric::core::pathToUtf8(path) + "' is not a Lyric plugin (no " +
                     std::string(LYRIC_PLUGIN_ENTRY_POINT) + " export)");
     }
 

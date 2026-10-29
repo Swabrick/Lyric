@@ -24,6 +24,7 @@ add_executable(lyric_tests
     core/EqualizerLowSampleRateTest.cpp
     core/Sha256Test.cpp
     core/TrackIdentityTest.cpp
+    core/LocalBrowseTest.cpp
     core/ShuffleDatabaseTest.cpp
     core/ShuffleEngineTest.cpp
     core/ContextDeckTest.cpp
@@ -34,6 +35,8 @@ add_executable(lyric_tests
     core/AudioEngineDspControlTest.cpp
     core/PluginManagerTest.cpp
     core/InputStreamRegistryTest.cpp
+    core/HttpInputStreamTest.cpp
+    core/FeedMixTest.cpp
     video/PlaybackStateStoreTest.cpp
     video/VideoSessionTest.cpp
     video/OverlayVisibilityTest.cpp

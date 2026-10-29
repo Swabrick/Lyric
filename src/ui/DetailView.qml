@@ -7,12 +7,22 @@ Item {
 
     property var library
     property var player
+    // What the search box holds: narrows the songs shown here.
+    property string query: ""
     readonly property string kind: library ? library.detailKind : ""
     readonly property bool isPlaylist: kind === "playlist"
     signal backRequested()
 
     property bool confirmDelete: false
     onKindChanged: confirmDelete = false
+
+    Binding {
+        target: root.library ? root.library.detailTracks : null
+        property: "filterText"
+        value: root.query
+        when: root.visible
+        restoreMode: Binding.RestoreNone
+    }
 
     Rectangle {
         id: back
@@ -35,7 +45,7 @@ Item {
             width: 140
             height: 140
             round: root.kind === "artist" ? 50 : 6
-            icon: root.kind === "liked" ? "heart" : (root.kind === "artist" ? "person" : "note")
+            icon: root.kind === "liked" ? "heart" : (root.kind === "artist" ? "person" : (root.kind === "folder" ? "folder" : "note"))
             tint: root.kind === "liked" ? "#6A5A52" : "#3A2F2B"
             source: root.library ? root.library.detailCover : ""
         }
@@ -46,7 +56,7 @@ Item {
             spacing: 8
 
             Text {
-                text: root.kind === "artist" ? qsTr("ARTIST") : (root.kind === "album" ? qsTr("ALBUM") : qsTr("PLAYLIST"))
+                text: root.kind === "artist" ? qsTr("ARTIST") : (root.kind === "album" ? qsTr("ALBUM") : (root.kind === "folder" ? qsTr("FOLDER") : qsTr("PLAYLIST")))
                 color: Theme.textTertiary
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
@@ -118,7 +128,8 @@ Item {
         Text {
             visible: list.count === 0
             anchors.centerIn: parent
-            text: root.isPlaylist || root.kind === "liked" ? qsTr("No songs here yet. Use the \u2026 menu on any song to add it.") : ""
+            text: root.query.length > 0 ? qsTr("No songs match \u201c%1\u201d.").arg(root.query)
+                  : (root.isPlaylist || root.kind === "liked" ? qsTr("No songs here yet. Use the \u2026 menu on any song to add it.") : "")
             color: Theme.textTertiary
             font.family: Theme.fontFamily
             font.pixelSize: 13

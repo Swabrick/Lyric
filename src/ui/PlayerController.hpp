@@ -43,6 +43,7 @@ class PlayerController : public QObject {
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY volumeChanged)  // 0..1
 
     // ---- The current track ----
+    Q_PROPERTY(bool onlineMode READ onlineMode NOTIFY trackChanged)  // what is playing is a streamed list, kept apart from your library
     Q_PROPERTY(QString currentPath READ currentPath NOTIFY trackChanged)  // UTF-8 path of the playing file
     Q_PROPERTY(QString title READ title NOTIFY trackChanged)
     Q_PROPERTY(QString artist READ artist NOTIFY trackChanged)
@@ -92,6 +93,7 @@ public:
     void setVolume(double volume);
 
     QString currentPath() const;
+    bool onlineMode() const { return feeder_ && feeder_->contextIsOnline(); }
     QString title() const { return title_; }
     QString artist() const { return artist_; }
     QString album() const { return album_; }
@@ -179,6 +181,20 @@ public slots:
     /// Runs one poll of the engine immediately (the timer does this ~60x/s).
     void refresh();
 
+    /// Starts a list of streamed songs ("yt://<id>") as its own context: in order, never mixed with
+    /// your library, and extended with appendOnline() while it plays.
+    void playOnline(const QStringList& addresses);
+    /// Adds more streamed songs to the end of the online list that is playing (ignored otherwise).
+    void appendOnline(const QStringList& addresses);
+
+    /// What a streamed address ("yt://<id>") is called and how long it plays: such a song has no
+    /// file with tags, so the player is told. Call before queueing it.
+    void describeExternalTrack(const QString& address, const QString& title, const QString& artist, const QString& album,
+                               double durationSeconds);
+    /// The picture for a streamed song (an image file on disk). If it is the song playing now,
+    /// the cover and the colours taken from it update at once.
+    void setExternalCover(const QString& address, const QString& imageFile);
+
 signals:
     /// A different track became audible. Used by the library to count plays.
     void trackStarted(const QString& path);
@@ -193,6 +209,8 @@ signals:
     void shuffleChanged();
     void repeatChanged();
     void autoplayChanged();
+    /// The online list is about to run out; `lastAddress` is its final song, a good seed for "more like this".
+    void onlineQueueLow(const QString& lastAddress);
     void deckChanged();
     /// A short message for a toast.
     void message(const QString& text);
@@ -226,6 +244,7 @@ private:
     std::function<QStringList()> libraryProvider_;
     bool shuffle_ = false;
     bool autoplay_ = false;
+    QString onlineLowFor_;  // the last song we already asked for more after
     QString deckSummary_;
     std::shared_ptr<lyric::core::TrackAnalysisCache> analysis_;
     QTimer timer_;

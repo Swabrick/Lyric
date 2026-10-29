@@ -13,6 +13,10 @@ namespace lyric::ui {
 class RecordListModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+    /// Shows only the rows that contain this text (case-insensitive, in the title / artist /
+    /// album / name / subtitle roles). Empty = all rows. This is how the search box narrows
+    /// whatever list the current screen is showing.
+    Q_PROPERTY(QString filterText READ filterText WRITE setFilterText NOTIFY filterTextChanged)
 
 public:
     explicit RecordListModel(QStringList roles, QObject* parent = nullptr);
@@ -21,8 +25,17 @@ public:
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    /// Replaces every row; the current filter (if any) is applied to the new rows.
     void setRows(QVector<QVariantMap> rows);
+    /// The rows being shown (after filtering). Row numbers in QML refer to these.
     const QVector<QVariantMap>& rows() const { return rows_; }
+    /// How many rows there are before filtering.
+    int unfilteredCount() const { return static_cast<int>(all_.size()); }
+
+    QString filterText() const { return filterText_; }
+    void setFilterText(const QString& text);
+    /// True if `row` contains `needle` in one of the searched roles (an empty needle matches).
+    static bool rowMatches(const QVariantMap& row, const QString& needle);
 
     /// One row as a map (empty if out of range). For QML code that needs a whole record.
     Q_INVOKABLE QVariantMap get(int row) const;
@@ -31,10 +44,15 @@ public:
 
 signals:
     void countChanged();
+    void filterTextChanged();
 
 private:
+    void applyFilter();
+
     QStringList roles_;
-    QVector<QVariantMap> rows_;
+    QVector<QVariantMap> all_;   ///< every row
+    QVector<QVariantMap> rows_;  ///< the rows that pass the filter
+    QString filterText_;
 };
 
 } // namespace lyric::ui

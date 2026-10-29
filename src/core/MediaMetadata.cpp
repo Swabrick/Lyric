@@ -182,8 +182,8 @@ std::optional<CoverArt> findFolderArt(const std::string& audioPath) {
         if (!entry.is_regular_file(entryEc)) {
             continue;
         }
-        const std::string stem = lowerCase(entry.path().stem().string());
-        const std::string extension = lowerCase(entry.path().extension().string());
+        const std::string stem = lowerCase(pathToUtf8(entry.path().stem()));
+        const std::string extension = lowerCase(pathToUtf8(entry.path().extension()));
         for (std::size_t n = 0; n < std::size(kNames); ++n) {
             if (stem != kNames[n]) {
                 continue;

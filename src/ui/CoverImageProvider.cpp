@@ -1,7 +1,18 @@
 #include "CoverImageProvider.hpp"
+#include "Lyric/core/HttpInputStream.hpp"
 
 #include "Lyric/core/MediaMetadata.hpp"
 
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QDebug>
+#include <QMap>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPainter>
 #include <QPainterPath>
 #include <QUrl>
@@ -21,7 +32,107 @@ QString CoverImageProvider::urlForPath(const QString& filePath, int roundPercent
     return url;
 }
 
+namespace {
+QMutex g_externalMutex;
+QMap<QString, QString>& externalCovers() {
+    static QMap<QString, QString> covers;
+    return covers;
+}
+} // namespace
+
+QString CoverImageProvider::cachedThumbPath(const QString& url) {
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha1).toHex().left(24));
+    const QString dir = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath(QStringLiteral("thumbs"));
+    return QDir(dir).filePath(hash + QStringLiteral(".jpg"));
+}
+
+namespace {
+
+/// Other addresses worth trying for a YouTube video picture when the first one is missing or is a
+/// format Qt cannot read: "maxresdefault" and "hq720" exist only for some videos, ".webp" needs a
+/// plugin, while "hqdefault" / "mqdefault" are always there as JPEG.
+QStringList pictureAlternatives(const QString& url) {
+    QStringList out{url};
+    static const QRegularExpression video(QStringLiteral("^(https?://i\\.ytimg\\.com/)(vi|vi_webp)/([A-Za-z0-9_-]{6,})/([a-z0-9_]+)\\.(jpg|webp)"));
+    const auto m = video.match(url);
+    if (m.hasMatch()) {
+        const QString base = m.captured(1) + QStringLiteral("vi/") + m.captured(3) + QLatin1Char('/');
+        for (const char* name : {"hq720", "hqdefault", "mqdefault", "default"}) {
+            const QString candidate = base + QString::fromLatin1(name) + QStringLiteral(".jpg");
+            if (!out.contains(candidate)) out << candidate;
+        }
+    } else if (url.endsWith(QLatin1String(".webp"))) {
+        out << url.left(url.size() - 5) + QStringLiteral(".jpg");
+    }
+    return out;
+}
+
+QImage fetchOne(const QString& url, QString* why) {
+    std::string error;
+    const std::vector<std::uint8_t> bytes = lyric::core::HttpInputStream::fetchAll(
+        url.toStdString(), 6 * 1024 * 1024, 10, &error, "Accept: image/jpeg,image/png,image/*;q=0.8\r\nReferer: https://www.youtube.com/\r\n");
+    if (bytes.empty()) {
+        *why = QString::fromStdString(error);
+        return {};
+    }
+    const QByteArray data(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size()));
+    QImage image = QImage::fromData(data);
+    if (image.isNull()) *why = QStringLiteral("unreadable picture format");
+    else {
+        const QString file = CoverImageProvider::cachedThumbPath(url);
+        QDir().mkpath(QFileInfo(file).absolutePath());
+        QFile out(file);
+        if (out.open(QIODevice::WriteOnly)) out.write(data);
+    }
+    return image;
+}
+
+/// A picture from the web, fetched (once) on the image-loading thread and kept on disk.
+QImage loadRemoteImage(const QString& url) {
+    const QString file = CoverImageProvider::cachedThumbPath(url);
+    if (QFileInfo::exists(file)) {
+        const QImage cached(file);
+        if (!cached.isNull()) return cached;
+    }
+    // Plain blocking download (no event loop: this runs on Qt's image-loading thread). Tries the
+    // address itself, then the always-available variants of a YouTube picture.
+    QString why;
+    for (const QString& candidate : pictureAlternatives(url)) {
+        const QString candidateFile = CoverImageProvider::cachedThumbPath(candidate);
+        if (candidate != url && QFileInfo::exists(candidateFile)) {
+            const QImage cached(candidateFile);
+            if (!cached.isNull()) return cached;
+        }
+        const QImage image = fetchOne(candidate, &why);
+        if (!image.isNull()) {
+            if (candidate != url) {  // remember under the asked-for name too, so the next ask is instant
+                QFile::copy(CoverImageProvider::cachedThumbPath(candidate), file);
+            }
+            return image;
+        }
+    }
+    qWarning().noquote() << "Picture not loaded:" << url << "-" << why;
+    return {};
+}
+} // namespace
+
+void CoverImageProvider::setExternalCover(const QString& address, const QString& imageFile) {
+    QMutexLocker lock(&g_externalMutex);
+    externalCovers().insert(address, imageFile);
+}
+
 QImage CoverImageProvider::loadCover(const QString& filePath) {
+    if (filePath.startsWith(QLatin1String("http://")) || filePath.startsWith(QLatin1String("https://"))) {
+        return loadRemoteImage(filePath);
+    }
+    if (filePath.contains(QLatin1String("://"))) {
+        QString file;
+        {
+            QMutexLocker lock(&g_externalMutex);
+            file = externalCovers().value(filePath);
+        }
+        return file.isEmpty() ? QImage() : QImage(file);
+    }
     const auto art = lyric::core::readCoverArt(filePath.toUtf8().toStdString());
     if (!art || art->bytes.empty()) {
         return {};

@@ -9,13 +9,15 @@ unit tests; the Qt layer is exercised by a headless harness; a few things can on
 ctest --test-dir build/debug --output-on-failure
 ```
 
-*How to verify:* every test passes (439 at the time of writing).
+*How to verify:* every test passes (477 at the time of writing).
 
 | Area | Suites (examples) |
 |---|---|
 | Audio engine | `popFrame` (a frame is taken whole or not at all), transport, crossfade, gapless, queue editing, DSP controls (EQ, BS2B, plugin filter), ring buffer, loudness, tempo/key, transition planner |
 | Shuffle (Module 2) | `ShuffleEngine`, `ContextDeck` (non-repeat across restarts, crash rollback, mid-deck insertion, cycles, 20k tracks), `QueueFeeder` |
 | Library / settings | database, scanner, metadata, lyrics, `SettingsStore`, `IdleTimer` |
+| Online | online play list rules in `QueueFeeder` (never the local library, extendable, no shuffle history), `HttpInputStream` (range pieces, a small first piece, seeking, headers, decoding from an address, `fetchAll`; against an in-process range server), `FeedMix` (the 60/40 weave) |
+| Home / Discover data | `LocalBrowse`: which folder a song is under, grouping songs by folder, the daily suggestions (unplayed songs, favourite artists, two per artist, stable per day) |
 | Video (Module 3) | `VideoSession` with a fake backend and clock, `OverlayVisibility`, `PlaybackStateStore` (incl. upgrading an old database) |
 | Series (Module 4) | filename parser, catalogue gaps, quality analyser, `SeriesLibrary` (scan, gaps, anomalies, next episode) |
 | Visual (Module 5) | K-Means convergence, spectrum analyser, bar resampling/smoothing |

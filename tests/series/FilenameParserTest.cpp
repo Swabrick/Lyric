@@ -122,3 +122,15 @@ TEST(FilenameParserTest, ShowKeysIgnoreCaseAndPunctuation) {
     EXPECT_EQ(normaliseShowKey("The-Boondocks"), "theboondocks");
     EXPECT_NE(normaliseShowKey("Show A"), normaliseShowKey("Show B"));
 }
+
+// Names with letters outside plain ASCII (accents, other scripts) must not break parsing: on
+// Windows a narrow-string conversion of such a path used to throw and end the program.
+TEST(FilenameParserTest, ANonAsciiFolderAndFileNameParseWithoutThrowing) {
+    const std::string path = "D:/Shows/Se\xC3\xB1or Dram\xC3\xA9/Season 1/Se\xC3\xB1or Dram\xC3\xA9 S01E02 \xC3\xB1" "and\xC3\xBA.mkv";
+    std::optional<lyric::series::ParsedEpisode> p;
+    ASSERT_NO_THROW(p = parseFilename(path));
+    ASSERT_TRUE(p.has_value());
+    EXPECT_EQ(p->showName, "Se\xC3\xB1or Dram\xC3\xA9");
+    EXPECT_EQ(p->season, 1);
+    EXPECT_EQ(p->episode, 2);
+}

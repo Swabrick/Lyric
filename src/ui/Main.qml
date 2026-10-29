@@ -3,8 +3,9 @@ import QtQuick.Window
 import Lyric.UI
 
 // The application window: sidebar on the left, top bar and the current page
-// on the right. Pages are switched by name ("home", "search", "library",
-// "playlists", "settings", "nowplaying").
+// on the right. Pages are switched by name ("discover", "home", "library",
+// "playlists", "settings", "nowplaying", "video"). The search box in the top bar
+// narrows what the current page shows (each page reads `query`).
 Window {
     id: window
 
@@ -29,6 +30,8 @@ Window {
     property var glass: null            // GlassController (C++)
     property var media: null            // OsMediaIntegration (C++)
     property var plugins: null          // PluginController (C++)
+    property var youtube: null          // YouTubeController (C++): Discover's feed, streaming, downloads
+    property bool startOnline: false    // was there a network connection at start-up?
 
     // Translucent surfaces while a Mica / Acrylic window material is active.
     Binding { target: Theme; property: "glass"; value: window.glass ? window.glass.active : false }
@@ -36,12 +39,23 @@ Window {
     readonly property url profilePicture: settings ? settings.profilePicture : ""
 
     // The slim player bar shows on every screen that doesn't already have full controls.
-    readonly property bool showMini: player !== null && player.hasTrack && page !== "home" && page !== "nowplaying" && page !== "video"
+    readonly property bool showMini: player !== null && player.hasTrack && page !== "nowplaying" && page !== "video"
 
     readonly property bool onNowPlaying: page === "nowplaying"
     readonly property bool inVideoPage: page === "video"
     property string pageBeforeVideo: "library"
     readonly property bool fullscreen: visibility === Window.FullScreen
+
+    // The grey hint in the search box says what the box will search on this screen.
+    readonly property string searchHint: {
+        switch (page) {
+        case "discover": return discoverPage.searchHint
+        case "home": return homePage.searchHint
+        case "library": return libraryPage.searchHint
+        case "playlists": return playlistsPage.searchHint
+        default: return qsTr("Search")
+        }
+    }
 
     function toggleFullscreen() {
         visibility = fullscreen ? Window.Windowed : Window.FullScreen
@@ -64,13 +78,25 @@ Window {
             pageBeforeNowPlaying = page
         if (target === "video")
             pageBeforeVideo = onNowPlaying ? pageBeforeNowPlaying : page
+        // The search box belongs to the screen it was typed on: a new screen starts unfiltered.
+        topBar.searchText = ""
+        if (library)
+            library.clearFilters()
         page = target
     }
 
     // ---- Things any screen can ask the window to do ----
     property string pendingPlaylistPath: ""
 
-    Component.onCompleted: App.host = window
+    Component.onCompleted: {
+        App.host = window
+        // Offline: Home (your own files). Online: back to where you were.
+        if (startOnline && settings && settings.lastPage.length > 0)
+            page = settings.lastPage
+    }
+    onPageChanged: if (settings) settings.lastPage = page
+
+    function openMenu(x, y, items) { contextMenu.openAt(x, y, items) }
 
     function openPlaylist(id) {
         if (!library) return
@@ -130,7 +156,7 @@ Window {
     // Escape leaves the Now Playing screen.
     Shortcut { sequence: "Escape"; enabled: window.onNowPlaying; onActivated: window.closeNowPlaying() }
     Shortcut { sequence: "Ctrl+O"; onActivated: window.addMusicFolder() }
-    Shortcut { sequence: "Ctrl+F"; onActivated: { window.navigate("search"); topBar.focusSearch() } }
+    Shortcut { sequence: "Ctrl+F"; onActivated: topBar.focusSearch() }
 
     // Playback keys (when the search box isn't being typed in).
     Shortcut { sequence: "Space"; enabled: !topBar.searchFocused && window.player !== null; onActivated: window.player.togglePlay() }
@@ -164,25 +190,13 @@ Window {
         y: 0
         width: parent.width - Theme.sidebarWidth - Theme.windowMarginRight
         mode: window.onNowPlaying ? "nowPlaying" : "search"
-        searchMaxWidth: window.page === "home" ? 345 : 480
+        placeholder: window.searchHint
+        searchMaxWidth: 480
         profileName: window.profileName
         profilePicture: window.profilePicture
         onBackClicked: window.closeNowPlaying()
         onSettingsClicked: window.navigate("settings")
         onProfileClicked: window.editProfile()
-        onSearchAccepted: if (window.library) window.library.commitSearch(searchText)
-        onSearchTextChanged: {
-            if (searchText.length > 0 && window.page !== "search" && !window.onNowPlaying)
-                window.navigate("search")
-            searchDebounce.restart()
-        }
-    }
-
-    // Search as you type, a moment after the last key.
-    Timer {
-        id: searchDebounce
-        interval: 120
-        onTriggered: if (window.library) window.library.search(topBar.searchText)
     }
 
     Item {
@@ -202,20 +216,11 @@ Window {
             Behavior on opacity { NumberAnimation { duration: Theme.pageFadeMs } }
         }
 
-        PageSlot { name: "home"; HomePage { anchors.fill: parent; player: window.player; library: window.library } }
-        PageSlot {
-            name: "search"
-            SearchPage {
-                anchors.fill: parent
-                library: window.library
-                player: window.player
-                query: topBar.searchText
-                onSearchRequested: (text) => topBar.searchText = text
-            }
-        }
-        PageSlot { name: "library"; LibraryPage { objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player; series: window.series; video: window.video } }
-        PageSlot { name: "playlists"; PlaylistsPage { anchors.fill: parent; library: window.library; player: window.player } }
-        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; glass: window.glass; media: window.media; plugins: window.plugins } }
+        PageSlot { name: "discover"; DiscoverPage { id: discoverPage; objectName: "discoverPage"; anchors.fill: parent; library: window.library; player: window.player; youtube: window.youtube; query: topBar.searchText } }
+        PageSlot { name: "home"; HomePage { id: homePage; objectName: "homePage"; anchors.fill: parent; player: window.player; library: window.library; series: window.series; query: topBar.searchText } }
+        PageSlot { name: "library"; LibraryPage { id: libraryPage; objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player; series: window.series; video: window.video; query: topBar.searchText } }
+        PageSlot { name: "playlists"; PlaylistsPage { id: playlistsPage; anchors.fill: parent; library: window.library; player: window.player; query: topBar.searchText } }
+        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; glass: window.glass; media: window.media; plugins: window.plugins; youtube: window.youtube } }
         PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent; player: window.player; library: window.library; blur: window.glass ? window.glass.blurAvailable : false } }
         PageSlot {
             name: "video"

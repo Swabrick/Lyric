@@ -8,17 +8,23 @@ PageFrame {
 
     property var library
     property var player
+    // What the search box holds; it narrows the playlists, or the songs of the open playlist.
+    property string query: ""
     hasSide: false
 
     readonly property bool detailOpen: library ? (library.detailKind === "playlist" || library.detailKind === "liked") : false
 
     title: detailOpen ? "" : qsTr("Playlists")
+    readonly property string searchHint: detailOpen ? qsTr("Search in %1").arg(library ? library.detailTitle : "") : qsTr("Search playlists")
+
+    Binding { target: page.library ? page.library.playlistGrid : null; property: "filterText"; value: page.query; when: page.visible && !page.detailOpen; restoreMode: Binding.RestoreNone }
 
     DetailView {
         anchors.fill: parent
         visible: page.detailOpen
         library: page.library
         player: page.player
+        query: page.query
         onBackRequested: page.library.closeDetail()
     }
 
@@ -30,7 +36,7 @@ PageFrame {
         cellWidth: 138
         cellHeight: 196
         boundsBehavior: Flickable.StopAtBounds
-        model: page.library ? page.library.playlists : null
+        model: page.library ? page.library.playlistGrid : null
 
         delegate: Item {
             required property var model

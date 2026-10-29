@@ -38,6 +38,16 @@ public:
     void setContext(std::string key, std::vector<std::string> paths, int startIndex, bool shuffle);
     void clearContext();
     bool hasContext() const { return !key_.empty(); }
+
+    /// Contexts whose key starts with "online:" hold streamed songs only: they are never shuffled
+    /// into the heard-history database, never fall back to the local library when they run out, and
+    /// can be extended while they play (appendPaths) with more online songs.
+    static bool isOnlineKey(const std::string& key) { return key.rfind("online:", 0) == 0; }
+    bool contextIsOnline() const { return hasContext() && isOnlineKey(key_); }
+    /// Adds songs to the end of the running in-order context (online radio).
+    void appendPaths(const std::vector<std::string>& more);
+    /// The last song of the running context ("" if none).
+    std::string lastPathOfContext() const { return paths_.empty() ? std::string() : paths_.back(); }
     const std::string& contextKey() const { return key_; }
 
     /// The track to play right now for the context just set; advances the

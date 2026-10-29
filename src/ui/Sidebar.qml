@@ -1,6 +1,8 @@
 import QtQuick
 
-// The left rail: logo, the four main destinations, the playlist list, Settings.
+// The left rail: logo, the four main destinations (Discover, Home, Library),
+// then Liked Songs and the user's own playlists, and Settings. There is no separate
+// "Playlists" destination: the list below is the playlists.
 // Positions are measured from the mockups (see Theme.qml).
 Rectangle {
     id: root
@@ -33,10 +35,9 @@ Rectangle {
         y: 69
         spacing: Theme.navItemSpacing
 
+        NavItem { icon: "discover"; text: qsTr("Discover"); active: root.currentPage === "discover"; onClicked: root.navigate("discover") }
         NavItem { icon: "home"; text: qsTr("Home"); active: root.currentPage === "home"; onClicked: root.navigate("home") }
-        NavItem { icon: "search"; text: qsTr("Search"); active: root.currentPage === "search"; onClicked: root.navigate("search") }
         NavItem { icon: "library"; text: qsTr("Library"); active: root.currentPage === "library"; onClicked: root.navigate("library") }
-        NavItem { icon: "playlists"; text: qsTr("Playlists"); active: root.currentPage === "playlists"; onClicked: root.navigate("playlists") }
     }
 
     // ---- Playlist section ----
@@ -44,7 +45,7 @@ Rectangle {
         id: playlistSection
         visible: root.showPlaylists
         x: 0
-        y: 252
+        y: nav.y + nav.height + 10
         width: root.width
         height: settingsDivider.y - y
 

@@ -161,6 +161,9 @@ double dbToLinear(double db) {
 }
 
 std::optional<double> measureFileLoudness(const std::string& path) {
+    if (AudioDecoder::isRemote(path)) {
+        return std::nullopt;  // a streamed song is not fetched a second time just to measure it
+    }
     AudioDecoder decoder;
     AudioDecoder::StreamInfo info;
     std::unique_ptr<LoudnessMeter> meter;

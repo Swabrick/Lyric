@@ -189,6 +189,13 @@ void PlayerController::topUp() {
     if (!feeder_->hasContext() || !engine_->isRunning()) {
         return;
     }
+    if (feeder_->contextIsOnline() && feeder_->remainingInOrder() <= 1) {
+        const QString last = fromEngine(feeder_->lastPathOfContext());
+        if (!last.isEmpty() && last != onlineLowFor_) {
+            onlineLowFor_ = last;  // ask once per tail: the answer extends the list and moves the tail
+            emit onlineQueueLow(last);
+        }
+    }
     const std::size_t want = feeder_->lookahead(kLookahead);
     const std::size_t have = engine_->upcomingPaths().size();
     if (have >= want) {
@@ -398,6 +405,27 @@ void PlayerController::enqueueFiles(const QList<QUrl>& urls) {
     }
 }
 
+void PlayerController::playOnline(const QStringList& addresses) {
+    onlineLowFor_.clear();
+    playContext(QStringLiteral("online:session"), addresses, 0, 0);  // 0: not shuffled
+    topUp();  // may ask for more right away when the list is short
+}
+
+void PlayerController::appendOnline(const QStringList& addresses) {
+    if (!feeder_->contextIsOnline() || addresses.isEmpty()) {
+        return;
+    }
+    std::vector<std::string> list;
+    list.reserve(static_cast<std::size_t>(addresses.size()));
+    for (const QString& a : addresses) {
+        list.push_back(toEngine(a));
+    }
+    feeder_->appendPaths(list);
+    topUp();
+    updateDeckSummary();
+    emit deckChanged();
+}
+
 void PlayerController::playPaths(const QStringList& paths) {
     playContext(QStringLiteral("adhoc"), paths, 0, -1);
 }
@@ -554,6 +582,27 @@ void PlayerController::setNotice(const QString& text) {
     }
     notice_ = text;
     emit noticeChanged();
+}
+
+void PlayerController::describeExternalTrack(const QString& address, const QString& title, const QString& artist,
+                                             const QString& album, double durationSeconds) {
+    Meta meta;
+    meta.title = title;
+    meta.artist = artist;
+    meta.album = album;
+    meta.durationSeconds = durationSeconds;
+    metaCache_[toEngine(address)] = std::move(meta);
+}
+
+void PlayerController::setExternalCover(const QString& address, const QString& imageFile) {
+    CoverImageProvider::setExternalCover(address, imageFile);
+    if (fromEngine(currentPath_) != address) {
+        return;
+    }
+    const QImage cover(imageFile);
+    coverUrl_ = cover.isNull() ? QUrl() : QUrl(CoverImageProvider::urlForPath(address));
+    updatePalette(cover);
+    emit trackChanged();
 }
 
 const PlayerController::Meta& PlayerController::metaFor(const std::string& path) {

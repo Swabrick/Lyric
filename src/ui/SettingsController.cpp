@@ -92,6 +92,7 @@ void SettingsController::loadAll() {
     idleSeconds_ = std::clamp(store_.getDouble("ui.idleSeconds", 20.0), 0.0, 600.0);
     windowMaterial_ = fromUtf8(store_.getString("ui.windowMaterial", "solid"));
     profileName_ = fromUtf8(store_.getString("profile.name", ""));
+    lastPage_ = fromUtf8(store_.getString("ui.lastPage", ""));
     profilePicture_ = QUrl(fromUtf8(store_.getString("profile.picture", "")));
 }
 
@@ -314,6 +315,18 @@ void SettingsController::setIdleSeconds(double seconds) {
     store_.setDouble("ui.idleSeconds", seconds);
     scheduleSave();
     emit changed();
+}
+
+void SettingsController::setLastPage(const QString& page) {
+    // Only the main screens are worth coming back to (not Settings, Now Playing or a video).
+    static const QStringList kReturnable = {QStringLiteral("discover"), QStringLiteral("home"), QStringLiteral("library"), QStringLiteral("playlists")};
+    if (page == lastPage_ || !kReturnable.contains(page)) {
+        return;
+    }
+    lastPage_ = page;
+    store_.setString("ui.lastPage", page.toStdString());
+    scheduleSave();
+    emit lastPageChanged();
 }
 
 void SettingsController::setWindowMaterial(const QString& material) {

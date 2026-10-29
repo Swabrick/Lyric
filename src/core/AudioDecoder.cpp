@@ -10,9 +10,11 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <vector>
 
 namespace lyric::core {
@@ -55,6 +57,7 @@ struct AudioDecoder::Impl {
     SwrContext* swrCtx = nullptr;
     AVIOContext* ioCtx = nullptr;  // our custom reader; FFmpeg does NOT free it for us
     int streamIndex = -1;
+    bool networkStream = false;    // opened through a stream address: probe lightly, every byte costs time
 
     void cleanup() {
         if (swrCtx) {
@@ -80,16 +83,36 @@ AudioDecoder::~AudioDecoder() {
     impl_->cleanup();
 }
 
+namespace {
+std::atomic<const InputStreamRegistry*> g_streamRegistry{nullptr};
+}
+
+void AudioDecoder::setStreamRegistry(const InputStreamRegistry* registry) {
+    g_streamRegistry.store(registry);
+}
+
+bool AudioDecoder::isRemote(const std::string& path) {
+    const std::string scheme = InputStreamRegistry::schemeOf(path);
+    return !scheme.empty() && scheme != "file";
+}
+
 bool AudioDecoder::decode(const std::string& path,
                            StreamInfo& outInfo,
                            const SampleCallback& onSamples,
                            const std::function<bool()>& shouldContinue,
                            double startSeconds) {
-    auto stream = FileInputStream::open(pathFromUtf8(path));
+    std::unique_ptr<IInputStream> stream;
+    if (isRemote(path)) {
+        const InputStreamRegistry* registry = g_streamRegistry.load();
+        stream = registry ? registry->open(path) : nullptr;
+    } else {
+        stream = FileInputStream::open(pathFromUtf8(path));
+    }
     if (!stream) {
         std::cerr << "AudioDecoder: could not open '" << path << "'\n";
         return false;
     }
+    impl_->networkStream = isRemote(path);
     return decode(*stream, outInfo, onSamples, shouldContinue, startSeconds);
 }
 
@@ -100,6 +123,8 @@ bool AudioDecoder::decode(IInputStream& input,
                            double startSeconds) {
     Impl& impl = *impl_;
     impl.cleanup();  // safe if this decoder object is reused
+    const bool networkStream = impl.networkStream;
+    impl.networkStream = false;
     const std::string path = input.name();  // only used in log messages below
 
     // Wire FFmpeg's I/O to our stream instead of letting it open a file.
@@ -131,7 +156,14 @@ bool AudioDecoder::decode(IInputStream& input,
         return false;
     }
 
-    if (avformat_find_stream_info(impl.formatCtx, nullptr) < 0) {
+    // A song fetched over the network: the container header is in the first few tens of kilobytes, so do
+    // not let FFmpeg read megabytes (the default) before it lets the song start.
+    if (networkStream) {
+        impl.formatCtx->probesize = 192 * 1024;
+        impl.formatCtx->max_analyze_duration = 1'000'000;  // 1 s
+    }
+    const int infoResult = avformat_find_stream_info(impl.formatCtx, nullptr);
+    if (infoResult < 0) {
         std::cerr << "AudioDecoder: could not find stream info in '" << path << "'\n";
         impl.cleanup();
         return false;

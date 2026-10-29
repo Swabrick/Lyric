@@ -11,6 +11,7 @@ Item {
     property string title: qsTr("Now Playing")
     property real searchMaxWidth: 480
     property alias searchText: search.text
+    property alias placeholder: search.placeholder
     readonly property bool searchFocused: search.inputFocused
     property string profileName: ""
     property url profilePicture: ""

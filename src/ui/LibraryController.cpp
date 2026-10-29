@@ -4,7 +4,9 @@
 #include "QueueModel.hpp"
 
 #include "Lyric/core/LibraryScanner.hpp"
+#include "Lyric/core/LocalBrowse.hpp"
 
+#include <QDate>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
@@ -51,6 +53,8 @@ LibraryController::LibraryController(PlayerController* player, const QString& da
       artists_(new RecordListModel({"name", "trackCount", "albumCount", "cover", "subtitle"}, this)),
       songs_(new RecordListModel(kTrackRoles, this)),
       playlists_(new RecordListModel({"id", "title", "subtitle", "cover", "icon"}, this)),
+      playlistGrid_(new RecordListModel({"id", "title", "subtitle", "cover", "icon"}, this)),
+      suggestions_(new RecordListModel(kTrackRoles, this)),
       searchSongs_(new RecordListModel(kTrackRoles, this)),
       searchArtists_(new RecordListModel({"name", "trackCount", "albumCount", "cover", "subtitle"}, this)),
       searchAlbums_(new RecordListModel({"album", "artist", "year", "trackCount", "cover", "subtitle"}, this)),
@@ -217,6 +221,7 @@ void LibraryController::refresh() {
         row["icon"] = QStringLiteral("note");
         lists.push_back(row);
     }
+    playlistGrid_->setRows(lists);
     playlists_->setRows(std::move(lists));
 
     // "Made for you": local mixes built from the library itself.
@@ -239,6 +244,43 @@ void LibraryController::refresh() {
         addMix("liked", tr("Liked Songs"), songsText(db_->likedCount()), firstCover(db_->likedTracks()));
     }
     mixes_->setRows(std::move(mixes));
+
+    // Suggestions (songs not played yet, from artists you play most; a new pick each day) and the
+    // "where is it stored" view of every music folder.
+    {
+        const auto everything = db_->allTracks();
+        const auto seed = static_cast<std::uint64_t>(QDate::currentDate().toJulianDay());
+        suggestions_->setRows(trackRows(lyric::core::pickSuggestions(everything, 8, seed)));
+
+        QVariantList locations;
+        for (const std::string& root : db_->folders()) {
+            const auto groups = lyric::core::groupTracksByFolder(root, everything);
+            if (groups.empty()) {
+                continue;
+            }
+            QVariantList items;
+            int total = 0;
+            for (const auto& g : groups) {
+                QVariantMap item;
+                item["kind"] = QStringLiteral("folder");
+                item["title"] = fromDb(g.name);
+                item["subtitle"] = g.recursive ? songsText(g.trackCount) : tr("%1 loose").arg(songsText(g.trackCount));
+                item["cover"] = coverUrl(g.firstTrackPath);
+                item["path"] = fromDb(g.path);
+                item["recursive"] = g.recursive;
+                items << item;
+                total += g.trackCount;
+            }
+            QVariantMap location;
+            location["path"] = fromDb(root);
+            location["name"] = fromDb(lyric::core::folderLeafName(root));
+            location["kind"] = QStringLiteral("music");
+            location["count"] = total;
+            location["items"] = items;
+            locations << location;
+        }
+        musicLocations_ = locations;
+    }
 
     QVector<QVariantMap> searches;
     for (const std::string& q : db_->recentSearches(8)) {
@@ -544,6 +586,8 @@ void LibraryController::playDetail(bool shuffled) {
         playPlaylist(detailId_, shuffled);
     } else if (detailKind_ == QLatin1String("liked")) {
         playLiked(shuffled);
+    } else if (detailKind_ == QLatin1String("folder")) {
+        playTracks(QStringLiteral("folder:") + detailFolder_, folderTracks(detailFolder_, detailFolderRecursive_), shuffled);
     }
 }
 
@@ -572,6 +616,46 @@ void LibraryController::openAlbum(const QString& album, const QString& artist) {
     if (year > 0) sub += QStringLiteral(" \u2022 %1").arg(year);
     sub += QStringLiteral(" \u2022 ") + songsText(static_cast<int>(tracks.size()));
     setDetail(QStringLiteral("album"), album, sub, tracks.empty() ? QString() : fromDb(tracks.front().path), 0);
+}
+
+std::vector<lyric::core::LibraryTrack> LibraryController::folderTracks(const QString& folder, bool recursive) const {
+    const std::string root = toDb(folder);
+    std::size_t rootLen = root.size();
+    while (rootLen > 1 && (root[rootLen - 1] == '/' || root[rootLen - 1] == '\\')) {
+        --rootLen;
+    }
+    std::vector<lyric::core::LibraryTrack> out;
+    for (const auto& t : db_->allTracks()) {
+        if (!lyric::core::isUnderFolder(t.path, root)) {
+            continue;
+        }
+        if (!recursive && t.path.find_first_of("/\\", rootLen + 1) != std::string::npos) {
+            continue;  // inside a sub-folder
+        }
+        out.push_back(t);
+    }
+    return out;
+}
+
+void LibraryController::openFolder(const QString& folder, bool recursive) {
+    detailFolder_ = folder;
+    detailFolderRecursive_ = recursive;
+    const auto tracks = folderTracks(folder, recursive);
+    detailTracks_->setRows(trackRows(tracks));
+    const QString name = fromDb(lyric::core::folderLeafName(toDb(folder)));
+    setDetail(QStringLiteral("folder"), name, QDir::toNativeSeparators(folder) + QStringLiteral(" \u2022 ") + songsText(static_cast<int>(tracks.size())),
+              tracks.empty() ? QString() : fromDb(tracks.front().path), 0);
+}
+
+void LibraryController::playFolder(const QString& folder, bool recursive, bool shuffled) {
+    playTracks(QStringLiteral("folder:") + folder, folderTracks(folder, recursive), shuffled);
+}
+
+void LibraryController::clearFilters() {
+    for (RecordListModel* model : {recentlyAdded_, recentlyPlayed_, mostPlayed_, mixes_, albums_, artists_, songs_, playlistGrid_,
+                                   suggestions_, searchSongs_, searchArtists_, searchAlbums_, detailTracks_}) {
+        model->setFilterText(QString());
+    }
 }
 
 void LibraryController::openArtist(const QString& artist) {
@@ -620,6 +704,8 @@ void LibraryController::reloadDetail() {
         detailTracks_->setRows(trackRows(db_->tracksOfArtist(toDb(detailArtist_))));
     } else if (detailKind_ == QLatin1String("liked")) {
         detailTracks_->setRows(trackRows(db_->likedTracks()));
+    } else if (detailKind_ == QLatin1String("folder")) {
+        detailTracks_->setRows(trackRows(folderTracks(detailFolder_, detailFolderRecursive_)));
     } else if (detailKind_ == QLatin1String("playlist")) {
         const auto tracks = db_->playlistTracks(detailId_);
         detailTracks_->setRows(trackRows(tracks));

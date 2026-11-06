@@ -104,7 +104,7 @@ int main(int argc,char**argv){
   std::map<QString,int> perArtist; for(int i=0;i<lib.suggestions()->rowCount();++i) ++perArtist[lib.suggestions()->get(i).value("artist").toString()];
   bool capped=true; for(auto&kv:perArtist) if(kv.second>2) capped=false;
   CHECK(capped,"at most two suggestions per artist");
-  CHECK(win->property("searchHint").toString().contains("YouTube"),"on Discover the box searches YouTube");
+  CHECK(win->property("searchHint").toString().contains("Search songs")&&!win->property("searchHint").toString().contains("YouTube"),"on Discover the box searches online music (and says nothing about YouTube)");
   say("nuja");
   CHECK(lib.artists()->rowCount()==lib.artists()->unfilteredCount(),"your own artists are not narrowed on Discover (it is online now)");
   say("");

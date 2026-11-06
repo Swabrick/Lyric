@@ -198,7 +198,7 @@ PageFrame {
         InfoPanel {
             id: info
             width: Theme.sidePanelWidth
-            height: 150
+            height: 206
             player: page.player
         },
         QueuePanel {

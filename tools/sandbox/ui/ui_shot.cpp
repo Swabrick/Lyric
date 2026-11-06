@@ -7,6 +7,7 @@
 #include "GlassController.hpp"
 #include "OsMediaIntegration.hpp"
 #include "PluginController.hpp"
+#include "YouTubeController.hpp"
 #include "support/FakeVideoBackend.hpp"
 #include "Lyric/video/PlaybackStateStore.hpp"
 #include <fstream>
@@ -67,8 +68,10 @@ int main(int argc,char**argv){
   std::filesystem::copy_file("/tmp/core/tp/tp.so","/tmp/ui_plugins/gain_filter.so"); std::filesystem::copy_file("/tmp/core/tp/tpbad.so","/tmp/ui_plugins/old_plugin.so");
   lyric::ui::PluginController plugins(&player,"/tmp/ui_plugins","/tmp/ui_plugins.ini");
   lyric::ui::OsMediaIntegration media(&player,&video,nullptr);
+  qputenv("LYRIC_NO_YT_HELPER","1");
+  lyric::ui::YouTubeController youtube(&player,&lib,&series,"/tmp/ui_youtube.ini","/tmp/yt_test/cache");  // shows the feed saved by the online checks
   QQmlApplicationEngine qml; qml.addImageProvider("cover",new lyric::ui::CoverImageProvider);
-  qml.setInitialProperties({{"player",QVariant::fromValue(&player)},{"library",QVariant::fromValue(&lib)},{"settings",QVariant::fromValue(&settings)},{"video",QVariant::fromValue(&video)},{"series",QVariant::fromValue(&series)},{"glass",QVariant::fromValue(&glass)},{"media",QVariant::fromValue(&media)},{"plugins",QVariant::fromValue(&plugins)}});
+  qml.setInitialProperties({{"player",QVariant::fromValue(&player)},{"library",QVariant::fromValue(&lib)},{"settings",QVariant::fromValue(&settings)},{"video",QVariant::fromValue(&video)},{"series",QVariant::fromValue(&series)},{"glass",QVariant::fromValue(&glass)},{"media",QVariant::fromValue(&media)},{"plugins",QVariant::fromValue(&plugins)},{"youtube",QVariant::fromValue(&youtube)}});
   qml.load(QUrl("qrc:/qt/qml/Lyric/UI/Main.qml"));
   if(qml.rootObjects().isEmpty()){std::cerr<<"LOAD FAILED\n";return 2;}
   auto* win=qobject_cast<QQuickWindow*>(qml.rootObjects().first()); win->setMinimumSize(QSize(100,100)); win->resize(w,h);
@@ -87,6 +90,7 @@ int main(int argc,char**argv){
     if(detail=="video"){ video.attachSurface(1); video.open("/tmp/ui_video_media/Lantier - The Midnight Drive.mkv"); fake->advance(6137); }
     if(detail=="playshuffle"){ lib.playLibraryShuffled(); }
     if(detail!="video") win->setProperty("page",page);  // the video screen is opened by the controller itself
+    if(page=="settings" && filter!="overview"){ if(auto*sp=win->findChild<QObject*>("settingsPage")) sp->setProperty("category",filter); }
     if(page=="library"){ if(auto*lp=win->findChild<QObject*>("libraryPage")) lp->setProperty("filter",filter); }
     if(!query.isEmpty()){ if(auto*tb=win->findChild<QObject*>("topBar")) tb->setProperty("searchText",query); }
     if(detail=="album") lib.openAlbum("Modal Soul","Nujabes");

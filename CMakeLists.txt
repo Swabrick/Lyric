@@ -50,11 +50,15 @@ find_package(PkgConfig REQUIRED)
 # "includes non-existent path ... /clang64/include" - a documented MSYS2
 # issue, not something wrong on our end). Locating the header and import
 # library directly sidesteps the broken .pc file entirely.
-find_path(MPV_INCLUDE_DIR mpv/client.h PATHS "C:/msys64/clang64/include")
-find_library(MPV_LIBRARY NAMES mpv PATHS "C:/msys64/clang64/lib")
+# MSYS2 may be installed elsewhere than C:/msys64: set LYRIC_MSYS2_ROOT (or run from the CLANG64 shell, which sets
+# MSYSTEM_PREFIX). On Linux/macOS the normal system paths are searched as well.
+set(LYRIC_MSYS2_ROOT "C:/msys64" CACHE PATH "Where MSYS2 is installed (Windows builds)")
+find_path(MPV_INCLUDE_DIR mpv/client.h PATHS "${LYRIC_MSYS2_ROOT}/clang64/include" "$ENV{MSYSTEM_PREFIX}/include")
+find_library(MPV_LIBRARY NAMES mpv PATHS "${LYRIC_MSYS2_ROOT}/clang64/lib" "$ENV{MSYSTEM_PREFIX}/lib")
 
 if(NOT MPV_INCLUDE_DIR OR NOT MPV_LIBRARY)
-    message(FATAL_ERROR "Could not find libmpv - checked C:/msys64/clang64/include and C:/msys64/clang64/lib")
+    message(FATAL_ERROR "Could not find libmpv - checked ${LYRIC_MSYS2_ROOT}/clang64 and the system paths. "
+                        "Install it (pacman -S mingw-w64-clang-x86_64-mpv) or set -DLYRIC_MSYS2_ROOT=<where MSYS2 is>.")
 endif()
 
 # Named to match what pkg_check_modules(... IMPORTED_TARGET) would have

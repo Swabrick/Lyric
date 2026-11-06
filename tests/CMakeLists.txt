@@ -29,13 +29,27 @@ add_executable(lyric_tests
     core/ShuffleEngineTest.cpp
     core/ContextDeckTest.cpp
     core/QueueFeederTest.cpp
+    core/QueueFeederDedupeTest.cpp
+    core/PlayHistoryTest.cpp
+    core/MoodClassifierTest.cpp
+    core/ListeningLogTest.cpp
+    core/DiscoverPlannerTest.cpp
+    core/VariableSpeedReaderTest.cpp
+    core/TransitionPlannerTempoTest.cpp
+    core/SimilarityRankerTest.cpp
     core/SettingsStoreTest.cpp
     core/IdleTimerTest.cpp
     core/AudioEngineQueueEditTest.cpp
     core/AudioEngineDspControlTest.cpp
+    core/AudioEngineGaplessMonoTest.cpp
+    core/AudioEngineTempoSyncTest.cpp
+    core/AudioFormatNormalizationTest.cpp
+    core/LibraryScannerSafetyTest.cpp
+    core/SqliteTransactionTest.cpp
     core/PluginManagerTest.cpp
     core/InputStreamRegistryTest.cpp
     core/HttpInputStreamTest.cpp
+    core/StreamLinkTest.cpp
     core/FeedMixTest.cpp
     video/PlaybackStateStoreTest.cpp
     video/VideoSessionTest.cpp

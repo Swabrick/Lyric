@@ -22,6 +22,7 @@ QVariant QueueModel::data(const QModelIndex& index, int role) const {
         case CoverRole: return item.cover;
         case CurrentRole: return item.current;
         case EditableRole: return item.editable;
+        case PlayedRole: return item.played;
         default: return {};
     }
 }
@@ -34,6 +35,7 @@ QHash<int, QByteArray> QueueModel::roleNames() const {
         {CoverRole, "cover"},
         {CurrentRole, "current"},
         {EditableRole, "editable"},
+        {PlayedRole, "played"},
     };
 }
 
@@ -41,10 +43,18 @@ void QueueModel::setItems(QVector<Item> items) {
     const int before = static_cast<int>(items_.size());
     beginResetModel();
     items_ = std::move(items);
+    currentRow_ = 0;
+    for (int i = 0; i < items_.size(); ++i) {
+        if (items_[i].current) {
+            currentRow_ = i;
+            break;
+        }
+    }
     endResetModel();
     if (before != items_.size()) {
         emit countChanged();
     }
+    emit itemsReset();
 }
 
 QString QueueModel::formatDuration(double seconds) {

@@ -9,8 +9,10 @@ Item {
 
     property var player
     property var library
+    property var settings                // SettingsController: "Looping visuals"
     property bool showLyrics: true
     property bool blur: false           // soft artwork blur backdrop (Qt 6.5+, see ArtworkBlur.qml)
+    property string visualizerStyle: "strip" // strip | bars | mirror
 
     readonly property bool hasTrack: player ? player.hasTrack : false
     readonly property bool hasPalette: player ? player.hasPalette : false
@@ -57,6 +59,14 @@ Item {
                 source: "../ArtworkBlur.qml"
                 opacity: 0.9
             }
+            // "Looping visuals": a slow, seamless loop in the cover's colours while a song plays.
+            LoopingVisual {
+                anchors.fill: parent
+                colors: root.hasPalette ? root.player.palette : ["#B9774A", "#6A4A8A", "#3A6A8A", "#8A4A5A"]
+                running: root.hasTrack && root.player.playing && root.visible && (root.settings ? root.settings.loopingVisuals : false)
+                strength: 0.42
+                period: 16000
+            }
             Binding {
                 target: blurLoader.item
                 property: "source"
@@ -73,14 +83,23 @@ Item {
                 }
             }
 
-            Chip {
+            Row {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: 18
-                visible: root.hasTrack && root.player.lyrics.hasLyrics
-                text: qsTr("Lyrics")
-                selected: root.showLyrics
-                onClicked: root.showLyrics = !root.showLyrics
+                spacing: 8
+                visible: root.hasTrack
+                Chip {
+                    text: qsTr("Visual: %1").arg(root.visualizerStyle)
+                    selected: true
+                    onClicked: root.visualizerStyle = root.visualizerStyle === "strip" ? "bars" : (root.visualizerStyle === "bars" ? "mirror" : "strip")
+                }
+                Chip {
+                    visible: root.player.lyrics.hasLyrics
+                    text: qsTr("Lyrics")
+                    selected: root.showLyrics
+                    onClicked: root.showLyrics = !root.showLyrics
+                }
             }
 
             EmptyState {
@@ -99,6 +118,25 @@ Item {
                 height: Math.max(120, parent.height - y - 230)
                 player: root.player
                 u: 1.1
+            }
+
+            // A live spectrum is available on the actual Now Playing stage, not only the idle canvas.
+            SpectrumItem {
+                id: nowSpectrum
+                anchors.left: parent.left
+                anchors.right: parent.right
+                y: parent.height - 270
+                height: 112
+                anchors.leftMargin: 28
+                anchors.rightMargin: 28
+                source: root.player
+                active: root.hasTrack && root.player.playing && root.visible
+                style: root.visualizerStyle
+                stars: root.visualizerStyle === "mirror"
+                barCount: Math.max(24, Math.min(96, Math.round(width / 14)))
+                colorLow: root.hasPalette ? root.player.palette[0] : "#B9774A"
+                colorHigh: root.hasPalette ? root.player.palette[Math.min(2, root.player.palette.length - 1)] : "#F8E3CF"
+                opacity: 0.82
             }
 
             // Title, artist, progress, controls.
@@ -239,6 +277,16 @@ Item {
                     boundsBehavior: Flickable.StopAtBounds
                     model: root.player ? root.player.queue : null
                     delegate: QueueRow { width: list.width; player: root.player; rowCount: list.count }
+                    // Played songs stay above the playing one; keep the playing one in view after each rebuild.
+                    Connections {
+                        target: root.player ? root.player.queue : null
+                        function onItemsReset() {
+                            Qt.callLater(function() {
+                                if (root.player && root.player.queue.count > 0)
+                                    list.positionViewAtIndex(root.player.queue.currentRow, ListView.Beginning)
+                            })
+                        }
+                    }
                     move: Transition { NumberAnimation { properties: "y"; duration: 160 } }
                 }
                 EmptyState {

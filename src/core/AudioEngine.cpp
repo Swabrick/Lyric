@@ -1,5 +1,6 @@
 #include "Lyric/core/AudioEngine.hpp"
 #include "Lyric/core/FramePop.hpp"
+#include "Lyric/core/VariableSpeedReader.hpp"
 
 #include "Lyric/core/PluginLoader.hpp"
 
@@ -692,6 +693,7 @@ void AudioEngine::playQueue() {
             };
 
             AudioDecoder decoder;
+            decoder.setOutputFormat(static_cast<int>(std::lround(sampleRate_)), channelCount_);  // one format for every track
             bool ok = decoder.decode(path, rawSlot->info, onSamples,
                                      [this, rawSlot]() { return !stopRequested_.load() && !rawSlot->cancelled.load(); },
                                      startSeconds);
@@ -742,6 +744,14 @@ void AudioEngine::playQueue() {
     double currentGain = 1.0;
     bool isFirstTrack = true;
     bool markerAlreadyAdded = false;  // a crossfade registers the incoming track's marker itself
+
+    // After a tempo-matched transition the new song starts at the other song's speed and glides back to its own.
+    VariableSpeedReader glideReader(channelCount_);
+    long glideLeft = 0;
+    long glideTotal = 1;
+    double glideFrom = 1.0;
+    double rateDrift = 0.0;  // source frames gained or lost against output frames, moved into the timeline whole
+    constexpr double kGlideSeconds = 6.0;
 
     while (!stopRequested_ && current) {
         // Wait until we know this track's format (or it fails outright).
@@ -839,6 +849,9 @@ void AudioEngine::playQueue() {
         long framesPlayed = 0;
         long fadeFrames = 0;
         long skipFrames = 0;
+        VariableSpeedReader incomingReader(channelCount_);
+        double incomingRate = 1.0;
+        double plannedIncomingRate = 1.0;
 
         // The Smart plan for the boundary after this track, once computable.
         bool planned = false;
@@ -932,6 +945,7 @@ void AudioEngine::playQueue() {
             plannedTriggerFrame = trigger;
             plannedFadeFrames = std::lround(plan.crossfadeSeconds * sampleRate);
             plannedSkipFrames = std::lround(plan.incomingStartSeconds * sampleRate);
+            plannedIncomingRate = plan.incomingRate;
             log("Plan: " + plan.summary + " Fade " + describeSeconds(plan.crossfadeSeconds) + " from " +
                 describeSeconds(plan.crossfadeStartSeconds) + ", entering next track at " +
                 describeSeconds(plan.incomingStartSeconds) + ".");
@@ -946,7 +960,26 @@ void AudioEngine::playQueue() {
                 break;
             }
 
-            if (!popFrame(current->buffer, outgoingFrame.data(), channelCount_)) {
+            bool gotFrame = false;
+            if (glideReader.active()) {
+                // Still gliding from the speed the transition used back to this song's own.
+                const double rate = glideLeft > 0 ? 1.0 + (glideFrom - 1.0) * static_cast<double>(glideLeft) / static_cast<double>(glideTotal) : 1.0;
+                gotFrame = glideReader.next(outgoingFrame.data(), rate, [&](float* frame) { return popFrame(current->buffer, frame, channelCount_); });
+                if (gotFrame) {
+                    if (glideLeft > 0 && --glideLeft == 0) {
+                        glideReader.finish();
+                    }
+                    rateDrift += rate - 1.0;
+                    if (std::abs(rateDrift) >= 1.0) {
+                        const long whole = static_cast<long>(rateDrift);
+                        timelineOffsetFrames += whole;  // the song's own clock runs a little faster or slower than the output's
+                        rateDrift -= static_cast<double>(whole);
+                    }
+                }
+            } else {
+                gotFrame = popFrame(current->buffer, outgoingFrame.data(), channelCount_);
+            }
+            if (!gotFrame) {
                 if (current->finished) {
                     break; // genuinely out of samples - this track is done
                 }
@@ -973,7 +1006,9 @@ void AudioEngine::playQueue() {
                 const long triggerFrame =
                     planned ? plannedTriggerFrame : (totalFrames > 0 ? totalFrames - simpleFadeFrames : LONG_MAX);
 
-                if (timelinePosition >= triggerFrame) {
+                // Gapless off and no crossfade: let the song play out, and leave a pause before the next one.
+                const bool leaveGap = !gapless_.load(std::memory_order_relaxed) && simpleFadeFrames <= 0 && !planned;
+                if (timelinePosition >= triggerFrame && !leaveGap) {
                     triggered = true;
 
                     if (const auto nextPath = popNextPath()) {
@@ -1017,6 +1052,13 @@ void AudioEngine::playQueue() {
                                 break;
                             }
                         }
+                        // Tempo sync: the incoming track plays a little faster or slower so its beats stay on ours.
+                        incomingRate = usePlan ? plannedIncomingRate : 1.0;
+                        if (std::abs(incomingRate - 1.0) > 1e-6) {
+                            incomingReader.start();
+                            incomingReader.resetAdvanced();
+                            log("Tempo sync: the incoming track plays at " + std::to_string(std::lround(incomingRate * 1000.0) / 10.0) + " % of its speed.");
+                        }
                     }
                 }
             }
@@ -1024,8 +1066,11 @@ void AudioEngine::playQueue() {
             const float* finalFrame = outgoingFrame.data();
 
             if (next && crossfader_.isActive()) {
-                bool gotIncoming = popFrameOrFinished(next->buffer, incomingFrame.data(), channelCount_,
-                                                      stopRequested_, next->finished);
+                bool gotIncoming = incomingReader.active()
+                    ? incomingReader.next(incomingFrame.data(), incomingRate, [&](float* frame) {
+                          return popFrameOrFinished(next->buffer, frame, channelCount_, stopRequested_, next->finished);
+                      })
+                    : popFrameOrFinished(next->buffer, incomingFrame.data(), channelCount_, stopRequested_, next->finished);
                 if (!gotIncoming) {
                     std::fill(incomingFrame.begin(), incomingFrame.end(), 0.0f);
                 } else if (nextGain != 1.0) {
@@ -1062,6 +1107,12 @@ void AudioEngine::playQueue() {
                 for (auto& filter : activeChain_->filters) {
                     filter->process(processed.data(), 1);
                 }
+            }
+            if (channelCount_ >= 2 && monoOutput_.load(std::memory_order_relaxed)) {
+                float sum = 0.0f;
+                for (float sample : processed) sum += sample;
+                const float average = sum / static_cast<float>(channelCount_);
+                for (float& sample : processed) sample = average;
             }
             // Safety net: a boost, an EQ gain or two loud tracks summing in a
             // fade must never exceed full scale.
@@ -1107,14 +1158,33 @@ void AudioEngine::playQueue() {
             // Crossfade handoff - `next` becomes current, already decoding and
             // already `skipFrames + (the fade it just played)` frames in.
             const long fadePlayed = std::max(0L, fadeFrames - static_cast<long>(crossfader_.remainingSamples()));
+            // At a changed speed the incoming song has moved through more or less of itself than the fade lasted.
+            const long sourcePlayed = incomingReader.active() ? std::lround(incomingReader.sourceFramesAdvanced()) : fadePlayed;
             current = std::move(next);
-            timelineOffsetFrames = skipFrames + fadePlayed;
+            timelineOffsetFrames = skipFrames + sourcePlayed;
+            if (incomingReader.active()) {
+                std::swap(glideReader, incomingReader);  // the reader carries on with the song, easing back to its own speed
+                glideFrom = incomingRate;
+                glideTotal = std::max(1L, std::lround(kGlideSeconds * sampleRate));
+                glideLeft = glideTotal;
+                rateDrift = 0.0;
+            } else {
+                glideReader.stop();
+            }
             currentAnalysis = nextAnalysis;
             currentGain = nextGain;
             analysisResolved = true;
             markerAlreadyAdded = nextMarkerAdded;
         } else {
             auto nextPath = popNextPath();
+            if (nextPath && !gapless_.load(std::memory_order_relaxed) && simpleFadeFrames <= 0) {
+                const std::vector<float> silence(static_cast<std::size_t>(channelCount_), 0.0f);
+                const long gapFrames = std::lround(kTrackGapSeconds * sampleRate);
+                for (long i = 0; i < gapFrames && !controlRequested() && !stopRequested_; ++i) {
+                    if (!pushOutput(silence.data())) break;
+                }
+            }
+            glideReader.stop();
             current = nextPath ? startSlot(*nextPath) : nullptr;
             timelineOffsetFrames = 0;
             analysisResolved = false;

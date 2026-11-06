@@ -256,6 +256,18 @@ public:
     void setBs2bEnabled(bool enabled);
     bool bs2bEnabled() const { return bs2bEnabled_.load(std::memory_order_relaxed); }
 
+    /// Mono audio: every channel is replaced by the average of all channels (for one-sided hearing,
+    /// a single speaker, or a mono headset). Off by default. Safe to call at any time.
+    void setMonoOutput(bool enabled) { monoOutput_.store(enabled, std::memory_order_relaxed); }
+    bool monoOutput() const { return monoOutput_.load(std::memory_order_relaxed); }
+
+    /// Gapless playback (on by default): one song follows the previous one with no pause. When off, and
+    /// the crossfade is 0, a short pause is left between songs (kTrackGapSeconds) like a CD player would.
+    /// With a crossfade the songs overlap either way. Safe to call at any time.
+    void setGaplessEnabled(bool enabled) { gapless_.store(enabled, std::memory_order_relaxed); }
+    bool gaplessEnabled() const { return gapless_.load(std::memory_order_relaxed); }
+    static constexpr double kTrackGapSeconds = 0.6;
+
 private:
     void runEngineThread();
     void playQueue();
@@ -323,6 +335,8 @@ private:
     std::atomic<std::uint32_t> eqDirtyMask_{0};
     std::atomic<int> bs2bPresetRequest_{-1};  // -1 = none, else a BS2B::Preset
     std::atomic<bool> bs2bEnabled_{true};
+    std::atomic<bool> monoOutput_{false};
+    std::atomic<bool> gapless_{true};
 
     Equalizer eq_;
     BS2B bs2b_;

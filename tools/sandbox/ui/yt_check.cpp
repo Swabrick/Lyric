@@ -34,6 +34,7 @@ int main(int argc,char**argv){
   std::cout<<std::unitbuf;
   signal(SIGSEGV,[](int){ void* f[40]; int n=backtrace(f,40); backtrace_symbols_fd(f,n,2); _exit(139); });
   qputenv("QT_QPA_PLATFORM","offscreen"); qputenv("QT_QUICK_BACKEND","software");
+  qputenv("LYRIC_NO_YT_HELPER","1");   // the fake yt-dlp is a script, not a python module: look-ups go through it directly
   const QString fakeDir=QString::fromUtf8(getenv("LYRIC_SRC"))+"/tools/sandbox/ui/fake";
   QGuiApplication app(argc,argv);
   QDir("/tmp/yt_test").removeRecursively(); QDir().mkpath("/tmp/yt_test/cache");
@@ -51,7 +52,7 @@ int main(int argc,char**argv){
   SeriesController series(&video,"/tmp/yt_test/series.ini");
   auto makeYoutube=[&](){ auto y=std::make_unique<YouTubeController>(&player,&lib,&series,"/tmp/yt_test/youtube.ini","/tmp/yt_test/cache");
     y->setExtractorPath(fakeDir+"/fake_ytdlp.py"); y->setFfmpegPath(fakeDir+"/fake_ytdlp.py"); y->setEndpointOverride(QString("http://127.0.0.1:%1").arg(port));
-    y->setFallbackQueries({"Fake music one|alpha","Fake music two|beta"},{"Fake web one|gamma"}); return y; };
+    y->resolver().setQuickAttempt(true); y->setFallbackQueries({"Fake music one|alpha","Fake music two|beta"},{"Fake web one|gamma"}); return y; };
   auto yt=makeYoutube();
   lyric::core::InputStreamRegistry registry;
   registry.registerScheme("yt",[&](const std::string& uri){ return yt->resolver().open(uri); });
@@ -92,14 +93,15 @@ int main(int argc,char**argv){
   CHECK(yt->musicShelves().value(2).toMap().value("items").toList().value(0).toMap().value("kind").toString()=="playlist","a mix is a playlist");
   const auto mv=yt->musicShelves().value(3).toMap().value("items").toList().value(0).toMap();
   CHECK(mv.value("kind").toString()=="video"&&mv.value("playable").toBool(),"a music video is a playable video");
-  CHECK(yt->youtubeShelves().size()==2,"twelve web videos become two rows");
-  CHECK(yt->youtubeShelves().value(0).toMap().value("items").toList().value(0).toMap().value("thumb").toString()=="https://i.ytimg.com/vi/web00000001/hq720.jpg","a video's picture is its own always-there JPEG");
-  CHECK(yt->youtubeShelves().value(0).toMap().value("items").toList().value(0).toMap().value("duration").toString()=="12:34","video length is read");
   const auto mix=yt->forYou();
-  CHECK(mix.size()==6,"For you holds every shelf");
-  CHECK(mix.value(0).toMap().value("source")=="music"&&mix.value(1).toMap().value("source")=="youtube"&&mix.value(2).toMap().value("source")=="music","music, YouTube, music, ... (leaning 60 % music)");
-  int musicInFirstFive=0; for(int i=0;i<5;++i) musicInFirstFive+= mix.value(i).toMap().value("source")=="music";
-  CHECK(musicInFirstFive==3,"three of the first five shelves are music");
+  CHECK(yt->youtubeShelves().isEmpty(),"there is no general video side any more");
+  CHECK(until([&]{return !yt->loading();},20000),"the planned shelves finish loading");
+  { const auto planned=yt->forYou(); const int music=yt->musicShelves().size();
+    CHECK(planned.size()>music,"For you holds planned shelves as well as the music home page");
+    CHECK(planned.value(planned.size()-music).toMap().value("title")==yt->musicShelves().value(0).toMap().value("title"),"the music home shelves come after the planned ones");
+    QStringList ids; for(const auto& s:planned) ids<<s.toMap().value("id").toString();
+    CHECK(ids.contains("popular-songs")&&ids.contains("discover-new")&&ids.contains("recommended"),"a new listener still gets popular, new and recommended shelves");
+    CHECK(!ids.contains("mixes")&&!ids.contains("recents"),"personal shelves wait until there is a listening history"); }
   CHECK(yt->status().isEmpty()&&yt->online(),"no problem is reported");
   CHECK(yt->canLoadMore(),"more music can be loaded");
   yt->loadMore();
@@ -119,16 +121,26 @@ int main(int argc,char**argv){
     CHECK(y2->musicShelves().size()==2&&y2->musicShelves().value(0).toMap().value("title").toString()=="Fake music one","each search becomes a shelf, in order");
     const auto first=y2->musicShelves().value(0).toMap().value("items").toList().value(0).toMap();
     CHECK(first.value("kind").toString()=="song","'- Topic' channels are songs");
-    CHECK(!y2->youtubeShelves().isEmpty(),"the YouTube side falls back too");
     QFile::remove("/tmp/fake_mode"); }
 
   // ---- Search ----
+  { QFile m("/tmp/fake_mode"); m.open(QIODevice::WriteOnly); m.write("junk"); m.close(); }  // the search endpoint cannot be read: yt-dlp answers
   yt->search("hello world");
   CHECK(until([&]{return !yt->searching()&&!yt->searchResults().isEmpty();}),"a search returns results");
   CHECK(yt->searchResults().size()==5,"five results");
   CHECK(yt->searchResults().value(0).toMap().value("title").toString()=="hello world result 1","the query reached yt-dlp");
   CHECK(yt->searchResults().value(0).toMap().value("kind").toString()=="song"&&yt->searchResults().value(1).toMap().value("kind").toString()=="video","topic channels are songs, others videos");
   CHECK(yt->searchResults().value(0).toMap().value("thumb").toString()=="https://i.ytimg.com/vi/sr000000001/hq720.jpg","search results use the video's own picture too (not the listed WebP/signed ones)");
+  QFile::remove("/tmp/fake_mode");
+  // The direct way: one request, songs first, albums after.
+  QFile::remove("/tmp/fake_searches.log");
+  yt->search("fast tune");
+  CHECK(until([&]{return !yt->searching()&&yt->searchResults().size()==7;}),"the direct search returns its songs and albums");
+  CHECK(yt->searchResults().value(0).toMap().value("title").toString()=="fast tune result 1"&&yt->searchResults().value(0).toMap().value("playable").toBool(),"songs come first and play");
+  CHECK(!yt->searchResults().value(5).toMap().value("playable").toBool()&&yt->searchResults().value(5).toMap().value("kind").toString()=="album","albums follow and open instead of playing");
+  { QFile f("/tmp/fake_searches.log"); f.open(QIODevice::ReadOnly); CHECK(f.readAll().count("fast tune")==1,"one request reached the search endpoint"); }
+  yt->search("fast tune"); until([]{return false;},400);
+  { QFile f("/tmp/fake_searches.log"); f.open(QIODevice::ReadOnly); CHECK(f.readAll().count("fast tune")==1,"asking again is answered from memory"); }
   yt->search(""); CHECK(yt->searchResults().isEmpty(),"clearing the box clears the results");
 
   // ---- An album ----
@@ -163,6 +175,44 @@ int main(int argc,char**argv){
   const QString log1=readAll("/tmp/yt_test/ytdlp.log");
   int resolves=0; for(const auto&l:log1.split('\n',Qt::SkipEmptyParts)) if(l.contains("bestaudio")&&l.contains("watch?v=abc\"")) ++resolves;
   CHECK(resolves>=1&&resolves<=2,"the link was looked up once (it is kept, not asked again)");
+  // Forwarding online songs must never show one twice in the queue list, not even for an instant.
+  { yt->play(song); until([&]{return player.hasTrack()&&player.currentPath()=="yt://abc";},20000); until(queueHasRadio,8000);
+    int dups=0; QString what;
+    auto inspect=[&]{ QStringList seen; for(int r=0;r<player.queue()->rowCount();++r){ const QString t=player.queue()->data(player.queue()->index(r),QueueModel::TitleRole).toString(); if(seen.contains(t)){++dups; what=seen.join(" | ")+" || "+t;} seen<<t; } };
+    QObject::connect(player.queue(),&QueueModel::itemsReset,inspect);
+    for(int i=0;i<5;++i){ player.next(); until([]{return false;},i%2?40:600); }
+    until([]{return false;},2500);
+    if(dups) std::cout<<"duplicate rows seen: "<<what.toStdString()<<std::endl;
+    CHECK(dups==0,"forwarding online songs never shows a song twice in the list"); }
+  // ---- Discover follows what you listen to, and Refresh brings other things ----
+  { const qint64 now=QDateTime::currentSecsSinceEpoch();
+    { QFile f("/tmp/yt_test/listening.log"); f.open(QIODevice::WriteOnly|QIODevice::Truncate);
+      QTextStream out(&f); out<<"LYRICLOG1\n";
+      const char* artists[]={"Burna Boy","Burna Boy","Burna Boy","Adele","Drake","Sauti Sol"};
+      for(int i=0;i<6;++i) out<<(now-3600*(6-i))<<"\tyt://hist"<<i<<"\t1\t1\t0\t-1\t"<<artists[i]<<"\tAfrobeats\tHistory Song "<<i<<"\n"; }
+    player.setHistoryFile("/tmp/yt_test/listening.log");
+    auto d=makeYoutube(); d->refresh();
+    CHECK(until([&]{return !d->loading();},30000),"Discover with a listening history finishes");
+    auto idsOf=[&](YouTubeController* y){ QStringList ids; for(const auto& s:y->forYou()) ids<<s.toMap().value("id").toString(); return ids; };
+    const QStringList ids1=idsOf(d.get());
+    CHECK(ids1.contains("mixes")&&ids1.contains("recents")&&ids1.contains("more-like")&&ids1.contains("recent-based")&&ids1.contains("release-radar"),"a listener gets mixes, recents, more-like, recent-based and release radar");
+    QVariantMap mixes, recents;
+    for(const auto& s:d->forYou()){ if(s.toMap().value("id")=="mixes") mixes=s.toMap(); if(s.toMap().value("id")=="recents") recents=s.toMap(); }
+    const auto mixCards=mixes.value("items").toList();
+    CHECK(!mixCards.isEmpty()&&mixCards.value(0).toMap().value("kind").toString()=="mix"&&!mixCards.value(0).toMap().value("mixQuery").toString().isEmpty(),"top mixes are cards that carry what to search for");
+    CHECK(recents.value("items").toList().value(0).toMap().value("title").toString()=="History Song 5","Recents starts with the song heard last");
+    auto signature=[&](YouTubeController* y){ QSet<QString> s; for(const auto& sh:y->forYou()) for(const auto& it:sh.toMap().value("items").toList()) { const QString v=it.toMap().value("videoId").toString(); if(!v.isEmpty()&&!v.startsWith("hist")&&!v.startsWith("song")&&!v.startsWith("mvid")) s<<v; } return s; };
+    const auto first=signature(d.get());
+    d->refresh();
+    CHECK(until([&]{return !d->loading();},30000),"a second refresh finishes");
+    const auto second=signature(d.get());
+    int same=0; for(const auto& v:second) same+=first.contains(v);
+    std::cout<<"   first refresh: "<<first.size()<<" songs, second: "<<second.size()<<", in both: "<<same<<"\n";
+    CHECK(second.size()>=10&&same*10<second.size()*6,"refresh brings mostly different songs, not the same ones again");
+    // A mix card makes a playlist and plays it.
+    d->playMix(mixCards.value(0).toMap());
+    CHECK(until([&]{return player.currentPath().startsWith("yt://")&&player.queue()->rowCount()>=4;},30000),"a mix card starts a playlist of its songs");
+  }
   // A video that cannot be played says why.
   QVariantMap bad; bad["videoId"]="fail123"; bad["title"]="Broken"; bad["subtitle"]="x"; bad["duration"]="1:00"; bad["thumb"]="";
   QString shown; QObject::connect(yt.get(),&YouTubeController::message,[&](const QString&t){shown=t;});
@@ -174,7 +224,7 @@ int main(int argc,char**argv){
     QString err; const auto r=yt->resolver().resolve("qf1",&err);
     CHECK(r.has_value(),"when the quick way fails the normal way still finds the stream");
     QTest::qWait(150);
-    bool normalLogged=false; for(const auto& l: yt->streamLog()) if(l.contains("qf1: looked up")&&l.contains("normal")) normalLogged=true;
+    bool normalLogged=false; for(const auto& l: yt->streamLog()) if(l.contains("qf1: looked up")&&l.contains("(yt-dlp)")) normalLogged=true;
     CHECK(normalLogged,"and the log says it was the normal way");
     qunsetenv("FAKE_QUICK_FAIL"); }
   // ---- Several asks for one video share a single lookup ----

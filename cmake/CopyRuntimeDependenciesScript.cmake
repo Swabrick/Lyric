@@ -3,7 +3,9 @@
 # with TARGET_EXES (a "|"-joined list), SEARCH_DIR and OUTPUT_DIR passed
 # in via -D. Not meant to be included or run directly.
 
-cmake_policy(SET CMP0207 NEW) # silences a harmless path-normalization dev warning
+if(POLICY CMP0207) # newer than the declared minimum CMake, so only set where it exists
+    cmake_policy(SET CMP0207 NEW) # silences a harmless path-normalization dev warning
+endif()
 
 string(REPLACE "|" ";" targetExeList "${TARGET_EXES}")
 

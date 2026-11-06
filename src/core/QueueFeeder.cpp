@@ -97,7 +97,12 @@ void QueueFeeder::appendPaths(const std::vector<std::string>& more) {
     if (!hasContext() || shuffle_) {
         return;
     }
-    paths_.insert(paths_.end(), more.begin(), more.end());
+    // A song already in the list is not added a second time (the same song twice made it appear doubled in the queue).
+    for (const std::string& path : more) {
+        if (std::find(paths_.begin(), paths_.end(), path) == paths_.end()) {
+            paths_.push_back(path);
+        }
+    }
 }
 
 std::optional<std::string> QueueFeeder::nextFromAutoplay() {

@@ -39,7 +39,24 @@ qrc_*.cpp
 *.lib
 *.exp
 
+# ---- runtime state and diagnostics (never source) ----
+lyric_playback_state.sqlite3*
+build_log.txt
+video_log.txt
+*.sqlite3-wal
+*.sqlite3-shm
+
 # ---- OS clutter ----
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# ---- extras ----
+.cache/
+.idea/
+.vs/
+*.log
+*.patch
+*.zip
+*.rej
+*.orig

@@ -33,7 +33,13 @@ add_library(lyric_core STATIC
     PluginManager.cpp
     InputStreamRegistry.cpp
     HttpInputStream.cpp
+    StreamLink.cpp
     QueueFeeder.cpp
+    PlayHistory.cpp
+    MoodClassifier.cpp
+    ListeningLog.cpp
+    DiscoverPlanner.cpp
+    SimilarityRanker.cpp
     SettingsStore.cpp
     ${CMAKE_SOURCE_DIR}/third_party/miniaudio/miniaudio_impl.cpp
 )

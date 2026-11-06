@@ -5,6 +5,8 @@
 
 #include "Lyric/core/LibraryScanner.hpp"
 #include "Lyric/core/LocalBrowse.hpp"
+#include "Lyric/core/MoodClassifier.hpp"
+#include "Lyric/core/SimilarityRanker.hpp"
 
 #include <QDate>
 #include <QDateTime>
@@ -14,6 +16,7 @@
 #include <QRandomGenerator>
 
 #include <algorithm>
+#include <unordered_map>
 #include <chrono>
 
 namespace lyric::ui {
@@ -37,7 +40,7 @@ QString songsText(int n) {
 
 constexpr int kSongsLimit = 20000;
 
-const QStringList kTrackRoles{"path", "title", "artist", "album", "duration", "durationText", "cover", "plays", "liked", "number"};
+const QStringList kTrackRoles{"path", "title", "artist", "album", "duration", "durationText", "cover", "plays", "liked", "number", "unplayable", "explicit"};
 
 } // namespace
 
@@ -78,6 +81,8 @@ LibraryController::LibraryController(PlayerController* player, const QString& da
             }
             return all;
         });
+        // ...but when a list ends, Autoplay picks songs that go with the last one (same artist or genre, similar tempo).
+        player_->setSimilarProvider([this](const QString& seed) { return similarPaths(seed, 60); });
     }
 
     refresh();
@@ -139,6 +144,9 @@ QVariantMap LibraryController::trackRow(const LibraryTrack& t, int number) const
     row["plays"] = t.playCount;
     row["liked"] = t.liked;
     row["number"] = number;
+    // A song whose file has gone (moved, deleted, a drive that is not plugged in) cannot be played.
+    row["unplayable"] = !QFileInfo::exists(fromDb(t.path));
+    row["explicit"] = false;  // local files: explicit tags are read in a later step
     return row;
 }
 
@@ -147,9 +155,23 @@ QVector<QVariantMap> LibraryController::trackRows(const std::vector<LibraryTrack
     rows.reserve(static_cast<qsizetype>(tracks.size()));
     int n = 0;
     for (const LibraryTrack& t : tracks) {
-        rows.push_back(trackRow(t, ++n));
+        QVariantMap row = trackRow(t, n + 1);
+        if (!showUnplayable_ && row.value(QStringLiteral("unplayable")).toBool()) {
+            continue;  // hidden unless "Show unplayable songs" is on
+        }
+        row["number"] = ++n;
+        rows.push_back(std::move(row));
     }
     return rows;
+}
+
+void LibraryController::setShowUnplayable(bool show) {
+    if (show == showUnplayable_) {
+        return;
+    }
+    showUnplayable_ = show;
+    refresh();
+    reloadDetail();
 }
 
 namespace {
@@ -526,6 +548,57 @@ void LibraryController::playPath(const QString& path) {
     if (player_ && !path.isEmpty()) {
         player_->playPaths({path});
     }
+}
+
+QStringList LibraryController::similarPaths(const QString& path, int count) const {
+    const std::vector<LibraryTrack> all = db_->allTracks();
+    // What the player has measured of songs it has played (tempo, energy) improves the match.
+    std::unordered_map<std::string, std::pair<double, double>> measured;
+    for (const lyric::core::PlayRecord& r : player_->listening().records()) {
+        if (r.bpm > 0.0) measured[r.id] = {r.bpm, r.energy};
+    }
+    auto featuresOf = [&](const LibraryTrack& t) {
+        lyric::core::TrackFeatures f;
+        f.id = t.path;
+        f.title = t.title;
+        f.artist = t.artist;
+        f.genre = lyric::core::canonicalGenre(t.genre);
+        f.year = t.year;
+        const auto m = measured.find(fromDb(t.path).toStdString());
+        if (m != measured.end()) {
+            f.bpm = m->second.first;
+            f.energy = m->second.second;
+        }
+        return f;
+    };
+    const std::string seedPath = toDb(path);
+    const auto seedIt = std::find_if(all.begin(), all.end(), [&](const LibraryTrack& t) { return t.path == seedPath; });
+    if (seedIt == all.end()) {
+        return {};
+    }
+    std::vector<lyric::core::TrackFeatures> pool;
+    pool.reserve(all.size());
+    for (const LibraryTrack& t : all) pool.push_back(featuresOf(t));
+    lyric::core::SimilarityOptions options;
+    options.count = static_cast<std::size_t>(count);
+    options.seed = QRandomGenerator::global()->generate64();
+    QStringList paths;
+    for (const std::string& id : lyric::core::pickSimilar(featuresOf(*seedIt), pool, options)) paths << fromDb(id);
+    return paths;
+}
+
+void LibraryController::playSimilar(const QString& path) {
+    if (!player_ || path.isEmpty()) {
+        return;
+    }
+    QStringList paths = similarPaths(path, 40);
+    if (paths.isEmpty()) {
+        playPath(path);
+        return;
+    }
+    paths.prepend(path);
+    player_->playContext(QStringLiteral("similar:") + path, paths, 0, -1);
+    emit message(tr("Playing songs like this one"));
 }
 
 void LibraryController::enqueuePath(const QString& path) {

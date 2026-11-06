@@ -1,4 +1,13 @@
 #include "CoverImageProvider.hpp"
+
+#include <QElapsedTimer>
+#include <QSaveFile>
+
+#include <chrono>
+#include <condition_variable>
+#include <map>
+#include <memory>
+#include <mutex>
 #include "Lyric/core/HttpInputStream.hpp"
 
 #include "Lyric/core/MediaMetadata.hpp"
@@ -70,7 +79,7 @@ QStringList pictureAlternatives(const QString& url) {
 QImage fetchOne(const QString& url, QString* why) {
     std::string error;
     const std::vector<std::uint8_t> bytes = lyric::core::HttpInputStream::fetchAll(
-        url.toStdString(), 6 * 1024 * 1024, 10, &error, "Accept: image/jpeg,image/png,image/*;q=0.8\r\nReferer: https://www.youtube.com/\r\n");
+        url.toStdString(), 6 * 1024 * 1024, 6, &error, "Accept: image/jpeg,image/png,image/*;q=0.8\r\nReferer: https://www.youtube.com/\r\n");
     if (bytes.empty()) {
         *why = QString::fromStdString(error);
         return {};
@@ -81,14 +90,19 @@ QImage fetchOne(const QString& url, QString* why) {
     else {
         const QString file = CoverImageProvider::cachedThumbPath(url);
         QDir().mkpath(QFileInfo(file).absolutePath());
-        QFile out(file);
-        if (out.open(QIODevice::WriteOnly)) out.write(data);
+        QSaveFile out(file);  // written whole or not at all, so a cut-off download never becomes a broken cached picture
+        if (out.open(QIODevice::WriteOnly)) {
+            out.write(data);
+            out.commit();
+        }
     }
     return image;
 }
 
 /// A picture from the web, fetched (once) on the image-loading thread and kept on disk.
-QImage loadRemoteImage(const QString& url) {
+QImage loadRemoteImageNow(const QString& url) {
+    QElapsedTimer total;
+    total.start();
     const QString file = CoverImageProvider::cachedThumbPath(url);
     if (QFileInfo::exists(file)) {
         const QImage cached(file);
@@ -98,6 +112,7 @@ QImage loadRemoteImage(const QString& url) {
     // address itself, then the always-available variants of a YouTube picture.
     QString why;
     for (const QString& candidate : pictureAlternatives(url)) {
+        if (total.elapsed() > 12000) break;  // one picture never holds an image-loading thread for more than about 12 s
         const QString candidateFile = CoverImageProvider::cachedThumbPath(candidate);
         if (candidate != url && QFileInfo::exists(candidateFile)) {
             const QImage cached(candidateFile);
@@ -113,6 +128,48 @@ QImage loadRemoteImage(const QString& url) {
     }
     qWarning().noquote() << "Picture not loaded:" << url << "-" << why;
     return {};
+}
+
+/// Pictures being fetched right now: a second ask for the same address waits for the first instead of downloading again.
+struct Flight {
+    std::mutex mutex;
+    std::condition_variable done;
+    bool finished = false;
+    QImage image;
+};
+std::mutex g_flightsMutex;
+std::map<QString, std::shared_ptr<Flight>> g_flights;
+
+QImage loadRemoteImage(const QString& url) {
+    std::shared_ptr<Flight> mine;
+    std::shared_ptr<Flight> theirs;
+    {
+        std::lock_guard<std::mutex> lock(g_flightsMutex);
+        const auto it = g_flights.find(url);
+        if (it != g_flights.end()) {
+            theirs = it->second;
+        } else {
+            mine = std::make_shared<Flight>();
+            g_flights[url] = mine;
+        }
+    }
+    if (theirs) {
+        std::unique_lock<std::mutex> lock(theirs->mutex);
+        theirs->done.wait_for(lock, std::chrono::seconds(15), [&] { return theirs->finished; });
+        return theirs->image;
+    }
+    const QImage image = loadRemoteImageNow(url);
+    {
+        std::lock_guard<std::mutex> lock(mine->mutex);
+        mine->image = image;
+        mine->finished = true;
+    }
+    mine->done.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(g_flightsMutex);
+        g_flights.erase(url);
+    }
+    return image;
 }
 } // namespace
 

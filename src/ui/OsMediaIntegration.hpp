@@ -42,6 +42,11 @@ public:
     /// Pushes the state to the backend if it changed since the last push.
     void refresh();
 
+    /// "Device broadcast status": when off the system is not told WHAT is playing (title, artist, cover);
+    /// media keys and headset buttons still work.
+    void setBroadcast(bool on);
+    bool broadcast() const { return broadcast_; }
+
 private slots:
     void onCommand(int kind, qint64 microseconds, double value);
 
@@ -56,6 +61,7 @@ private:
     QTimer timer_;
     MediaState last_;
     bool pushedOnce_ = false;
+    bool broadcast_ = true;
     QString artForPath_;
     std::string artFile_;
 };

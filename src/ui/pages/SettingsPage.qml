@@ -2,9 +2,11 @@ import QtQuick
 import QtQuick.Window
 import Lyric.UI
 
-// Settings. For now: the music library (which folders are scanned).
+// Settings, split into sections (Account, Content & Visuals, Privacy, Playback, Notifications, Connections,
+// Offline, Media quality, About & support). The list on the left picks the section shown on the right.
 PageFrame {
     id: page
+    objectName: "settingsPage"
 
     property var library
     property var player
@@ -13,19 +15,208 @@ PageFrame {
     property var media
     property var plugins
     property var youtube
+    property string category: "account"
     title: qsTr("Settings")
     hasSide: false
 
+    // A section that is announced but not built yet.
+    component SoonCard: Rectangle {
+        property string title: ""
+        property string text: ""
+        width: parent ? parent.width : 400
+        height: soonBody.y + soonBody.height + 18
+        radius: 12
+        color: Theme.sidePanelBg
+        border.width: 1
+        border.color: Theme.panelBorder
+        Text {
+            x: 18; y: 16
+            text: parent.title
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: 15
+            font.weight: Font.Medium
+        }
+        Rectangle {
+            id: soonBadge
+            x: 18; y: 46
+            width: soonLabel.width + 16
+            height: 22
+            radius: 11
+            color: Theme.pill
+            Text { id: soonLabel; anchors.centerIn: parent; text: qsTr("Coming soon"); color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: 11 }
+        }
+        Text {
+            id: soonBody
+            x: 18; y: 76
+            width: parent.width - 36
+            text: parent.text
+            wrapMode: Text.WordWrap
+            color: Theme.textTertiary
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+        }
+    }
+
+    // ---- the list of sections ----
+    Column {
+        id: categoryList
+        x: 0
+        y: 0
+        width: 196
+        spacing: 2
+
+        Repeater {
+            model: [
+            { key: "account", text: qsTr("Account"), icon: "person" },
+            { key: "content", text: qsTr("Content & Visuals"), icon: "screen" },
+            { key: "privacy", text: qsTr("Privacy"), icon: "key" },
+            { key: "playback", text: qsTr("Playback"), icon: "volume" },
+            { key: "notifications", text: qsTr("Notifications"), icon: "energy" },
+            { key: "connections", text: qsTr("Connections"), icon: "discover" },
+            { key: "offline", text: qsTr("Offline"), icon: "download" },
+            { key: "quality", text: qsTr("Media quality"), icon: "waveform" },
+            { key: "about", text: qsTr("About & support"), icon: "settings" }
+            ]
+            delegate: Rectangle {
+                id: catRow
+                required property var modelData
+                width: categoryList.width
+                height: 40
+                radius: 10
+                color: page.category === modelData.key ? Theme.navActive : (catHover.hovered ? Theme.navHover : "transparent")
+                Behavior on color { ColorAnimation { duration: Theme.hoverMs } }
+                Rectangle {
+                    visible: page.category === catRow.modelData.key
+                    width: 2; height: 18; radius: 1
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.accentBright
+                }
+                Icon { x: 14; anchors.verticalCenter: parent.verticalCenter; name: catRow.modelData.icon; size: 17; color: page.category === catRow.modelData.key ? Theme.accentBright : Theme.textSecondary }
+                Text {
+                    x: 44
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 52
+                    text: catRow.modelData.text
+                    elide: Text.ElideRight
+                    color: page.category === catRow.modelData.key ? Theme.textPrimary : Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 13
+                }
+                HoverHandler { id: catHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler { onTapped: page.category = catRow.modelData.key }
+            }
+        }
+    }
+
+    // ---- the section shown ----
     Flickable {
-        anchors.fill: parent
+        id: flick
+        x: categoryList.width + 22
+        y: 0
+        width: parent.width - x
+        height: parent.height
         contentHeight: column.height + 20
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+
+        // Opening another section starts at its top.
+        Connections {
+            target: page
+            function onCategoryChanged() { flick.contentY = 0 }
+        }
 
         Column {
             id: column
             width: parent.width
             spacing: 14
+
+            Column {
+                width: parent.width
+                spacing: 14
+                visible: page.category === "account"
+
+            SettingsSection {
+                title: qsTr("Account")
+                subtitle: qsTr("Lyric keeps your profile, library and listening history on this computer. Sign-in and sync are not part of this version.")
+                visible: page.settings !== undefined && page.settings !== null
+            }
+            // ---- Profile ----
+            SettingsSection {
+                title: qsTr("Profile")
+                visible: page.settings !== undefined && page.settings !== null
+                SettingsRow {
+                    label: page.settings && page.settings.profileName.length > 0 ? page.settings.profileName : qsTr("No name set")
+                    hint: qsTr("Shown in the top corner. Stays on this computer.")
+                    PillButton { text: qsTr("Edit"); icon: "person"; onClicked: App.editProfile() }
+                }
+            }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
+                visible: page.category === "content"
+
+            SettingsSection {
+                title: qsTr("Visuals")
+                visible: page.settings !== undefined && page.settings !== null
+                SettingsRow {
+                    label: qsTr("Looping visuals")
+                    hint: qsTr("A slow, looping ambient picture drawn from the cover's colours moves behind the song while it plays.")
+                    ToggleSwitch { checked: page.settings ? page.settings.loopingVisuals : true; onToggled: (on) => page.settings.loopingVisuals = on }
+                }
+            }
+            SettingsSection {
+                title: qsTr("Explicit and unavailable songs")
+                visible: page.settings !== undefined && page.settings !== null
+                SettingsRow {
+                    label: qsTr("Allow explicit content")
+                    hint: qsTr("Songs with an E tag. When this is off they are skipped. (Online songs carry the tag from the music service; tags on your own files come in a later step.)")
+                    ToggleSwitch { checked: page.settings ? page.settings.allowExplicit : true; onToggled: (on) => page.settings.allowExplicit = on }
+                }
+                SettingsRow {
+                    label: qsTr("Show unplayable songs")
+                    hint: qsTr("Lists songs whose file has gone missing (greyed out) instead of hiding them.")
+                    ToggleSwitch { checked: page.settings ? page.settings.showUnplayable : false; onToggled: (on) => page.settings.showUnplayable = on }
+                }
+            }
+            // ---- Window material ----
+            SettingsSection {
+                title: qsTr("Appearance")
+                subtitle: page.glass ? page.glass.platformNote : ""
+                visible: page.settings !== undefined && page.settings !== null && page.glass !== undefined && page.glass !== null
+                SettingsRow {
+                    label: qsTr("Window material")
+                    hint: page.glass && page.glass.supported ? qsTr("Lets the desktop show through the panels.") : qsTr("Not available on this computer.")
+                    enabled: page.glass && page.glass.supported
+                    opacity: enabled ? 1 : 0.45
+                    SegmentedControl {
+                        options: [{ value: "solid", text: qsTr("Solid") }, { value: "mica", text: "Mica" }, { value: "acrylic", text: "Acrylic" }]
+                        current: page.glass ? page.glass.mode : "solid"
+                        onPicked: (v) => page.settings.windowMaterial = v
+                    }
+                }
+            }
+
+            // ---- Idle screen ----
+            SettingsSection {
+                title: qsTr("Idle screen")
+                visible: page.settings !== undefined && page.settings !== null
+                SettingsRow {
+                    label: qsTr("Show the spectrum after")
+                    hint: qsTr("While music plays and you haven't touched anything.")
+                    SegmentedControl {
+                        options: [{ value: "0", text: qsTr("Never") }, { value: "10", text: "10 s" }, { value: "20", text: "20 s" }, { value: "60", text: "1 min" }, { value: "180", text: "3 min" }]
+                        current: page.settings ? String(page.settings.idleSeconds) : "20"
+                        onPicked: (v) => page.settings.idleSeconds = Number(v)
+                    }
+                }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
 
             Text {
                 text: qsTr("Music library")
@@ -131,7 +322,25 @@ PageFrame {
                 font.pixelSize: 12
             }
 
-            Item { width: 1; height: 6 }
+
+            }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
+                visible: page.category === "privacy"
+
+            SoonCard {
+                title: qsTr("Privacy")
+                text: qsTr("Controls for your listening history, what Lyric remembers and what leaves this computer will live here. Coming soon.")
+            }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
+                visible: page.category === "playback"
 
             // ---- Playing ----
             SettingsSection {
@@ -156,12 +365,35 @@ PageFrame {
                     ToggleSwitch { checked: page.player ? page.player.autoplay : false; onToggled: (on) => page.player.autoplay = on }
                 }
                 SettingsRow {
+                    label: qsTr("Gapless playback")
+                    hint: qsTr("Removes the pause between songs. Turn it off to leave a short silence between them (a crossfade, if set, still overlaps them).")
+                    ToggleSwitch { checked: page.settings ? page.settings.gapless : true; onToggled: (on) => page.settings.gapless = on }
+                }
+                SettingsRow {
+                    label: qsTr("Mono audio")
+                    hint: qsTr("Plays the same sound in both ears: helpful with one earphone, one speaker, or hearing in one ear.")
+                    ToggleSwitch { checked: page.settings ? page.settings.monoAudio : false; onToggled: (on) => page.settings.monoAudio = on }
+                }
+                SettingsRow {
+                    label: qsTr("Device broadcast status")
+                    hint: qsTr("Lets other apps and the system (media keys, lock screen, Bluetooth displays) see what is playing. Off: they only get play, pause and skip.")
+                    ToggleSwitch { checked: page.settings ? page.settings.broadcastStatus : true; onToggled: (on) => page.settings.broadcastStatus = on }
+                }
+                SettingsRow {
                     label: qsTr("Reset play history")
                     hint: qsTr("Starts the current shuffle over, so every song can play again.")
                     PillButton { text: qsTr("Reset"); onClicked: page.player.resetShuffleHistory() }
                 }
             }
-
+            SettingsSection {
+                title: qsTr("Online listening")
+                visible: page.youtube !== undefined && page.youtube !== null
+                SettingsRow {
+                    label: qsTr("Keep playing similar songs")
+                    hint: qsTr("When an online list is about to end, add more songs like the last one (the service's song radio). Online listening never switches to your own library.")
+                    ToggleSwitch { checked: page.youtube ? page.youtube.onlineAutoplay : true; onToggled: (on) => page.youtube.onlineAutoplay = on }
+                }
+            }
             // ---- Transitions ----
             SettingsSection {
                 title: qsTr("Transitions")
@@ -232,8 +464,38 @@ PageFrame {
                     opacity: enabled ? 1 : 0.45
                     ToggleSwitch { checked: page.settings ? page.settings.beatSync : false; onToggled: (on) => page.settings.beatSync = on }
                 }
+                SettingsRow {
+                    label: qsTr("Match tempo")
+                    hint: qsTr("Plays the next song a little faster or slower (up to 6 %) so its beats stay on the beats of the song before, then eases back to its own speed. Needs beat-matched fades.")
+                    enabled: page.settings && page.settings.transitionMode === "smart" && page.settings.beatSync
+                    opacity: enabled ? 1 : 0.45
+                    ToggleSwitch { checked: page.settings ? page.settings.tempoSync : false; onToggled: (on) => page.settings.tempoSync = on }
+                }
             }
 
+            SettingsSection {
+                title: qsTr("Volume")
+                visible: page.player !== undefined && page.player !== null
+                SettingsRow {
+                    label: qsTr("Volume")
+                    Row {
+                        spacing: 10
+                        Slider01 {
+                            width: 170
+                            value: page.player ? page.player.volume : 1
+                            onMoved: (v) => page.player.volume = v
+                        }
+                        Text {
+                            width: 40
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: page.player ? Math.round(page.player.volume * 100) + "%" : ""
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+            }
             // ---- Equalizer ----
             SettingsSection {
                 id: eqSection
@@ -290,42 +552,42 @@ PageFrame {
                 }
             }
 
-            // ---- Idle screen ----
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
+                visible: page.category === "notifications"
+
+            SoonCard {
+                title: qsTr("Notifications")
+                text: qsTr("Choose which song pop-ups and tray messages you see. Coming soon.")
+            }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
+                visible: page.category === "connections"
+
+            // ---- System media controls ----
             SettingsSection {
-                title: qsTr("Idle screen")
-                visible: page.settings !== undefined && page.settings !== null
+                title: qsTr("System media controls")
+                visible: page.media !== undefined && page.media !== null
                 SettingsRow {
-                    label: qsTr("Show the spectrum after")
-                    hint: qsTr("While music plays and you haven't touched anything.")
-                    SegmentedControl {
-                        options: [{ value: "0", text: qsTr("Never") }, { value: "10", text: "10 s" }, { value: "20", text: "20 s" }, { value: "60", text: "1 min" }, { value: "180", text: "3 min" }]
-                        current: page.settings ? String(page.settings.idleSeconds) : "20"
-                        onPicked: (v) => page.settings.idleSeconds = Number(v)
+                    label: page.media ? page.media.backend : ""
+                    hint: page.media ? page.media.description : ""
+                    Text {
+                        text: page.media && page.media.active ? qsTr("Active") : qsTr("Not active")
+                        color: page.media && page.media.active ? Theme.accentBright : Theme.textTertiary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
                     }
                 }
             }
 
-            // ---- Window material ----
             SettingsSection {
-                title: qsTr("Appearance")
-                subtitle: page.glass ? page.glass.platformNote : ""
-                visible: page.settings !== undefined && page.settings !== null && page.glass !== undefined && page.glass !== null
-                SettingsRow {
-                    label: qsTr("Window material")
-                    hint: page.glass && page.glass.supported ? qsTr("Lets the desktop show through the panels.") : qsTr("Not available on this computer.")
-                    enabled: page.glass && page.glass.supported
-                    opacity: enabled ? 1 : 0.45
-                    SegmentedControl {
-                        options: [{ value: "solid", text: qsTr("Solid") }, { value: "mica", text: "Mica" }, { value: "acrylic", text: "Acrylic" }]
-                        current: page.glass ? page.glass.mode : "solid"
-                        onPicked: (v) => page.settings.windowMaterial = v
-                    }
-                }
-            }
-
-            // ---- Online: YouTube streaming and downloads ----
-            SettingsSection {
-                title: qsTr("Online (YouTube)")
+                title: qsTr("Online music")
                 subtitle: page.youtube ? page.youtube.toolStatus : ""
                 visible: page.youtube !== undefined && page.youtube !== null
 
@@ -333,12 +595,22 @@ PageFrame {
                     label: qsTr("yt-dlp")
                     hint: page.youtube && page.youtube.extractorFound
                           ? page.youtube.extractorPath + (page.youtube.extractorVersion.length > 0 ? "  \u2022  " + page.youtube.extractorVersion : "")
-                          : qsTr("Not found. It finds the songs and videos on YouTube; Lyric cannot play or download without it.")
+                          : qsTr("Not found. It finds online songs and videos; Lyric cannot play or download them without it.")
                     PillButton {
                         text: !page.youtube ? "" : (page.youtube.toolBusy ? qsTr("Working...") : (page.youtube.extractorFound ? qsTr("Update") : qsTr("Install")))
                         primary: page.youtube && !page.youtube.extractorFound
                         enabled: page.youtube && !page.youtube.toolBusy
                         onClicked: page.youtube.extractorFound ? page.youtube.updateExtractor() : page.youtube.installExtractor()
+                    }
+                }
+                SettingsRow {
+                    label: qsTr("Fast look-ups")
+                    hint: page.youtube ? page.youtube.helperStatus : ""
+                    Text {
+                        text: page.youtube && page.youtube.helperReady ? qsTr("Running") : qsTr("Not in use")
+                        color: page.youtube && page.youtube.helperReady ? Theme.accentBright : "#E8C090"
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
                     }
                 }
                 SettingsRow {
@@ -367,63 +639,15 @@ PageFrame {
                     }
                 }
                 SettingsRow {
-                    label: qsTr("Keep playing similar songs")
-                    hint: qsTr("When an online list is about to end, add more songs like the last one (YouTube Music's radio). Online listening never switches to your own library.")
-                    ToggleSwitch { checked: page.youtube ? page.youtube.onlineAutoplay : true; onToggled: (on) => page.youtube.onlineAutoplay = on }
-                }
-                SettingsRow {
-                    label: qsTr("Test online features")
-                    hint: page.youtube && page.youtube.diagnosticReport.length > 0
-                          ? page.youtube.diagnosticReport
-                          : qsTr("Checks yt-dlp, ffmpeg, https, a picture, and how long finding and starting a song takes.")
-                    PillButton {
-                        text: page.youtube && page.youtube.diagnosing ? qsTr("Testing...") : qsTr("Run test")
-                        enabled: page.youtube && !page.youtube.diagnosing
-                        onClicked: page.youtube.diagnose()
-                    }
-                }
-                SettingsRow {
-                    visible: page.youtube && page.youtube.streamLog.length > 0
-                    label: qsTr("Recent streams")
-                    hint: page.youtube ? page.youtube.streamLog.slice(-6).join("\n") : ""
-                }
-                SettingsRow {
-                    label: qsTr("Use a browser's YouTube login")
-                    hint: qsTr("Optional. Lets age-restricted videos play and uses your account's quality. The browser must be signed in to YouTube.")
+                    label: qsTr("Use a browser login")
+                    hint: qsTr("Optional. Lets age-restricted videos play and uses your account's quality. The browser must be signed in to the music service.")
                     SegmentedControl {
                         options: [{ value: "", text: qsTr("None") }, { value: "chrome", text: "Chrome" }, { value: "edge", text: "Edge" }, { value: "firefox", text: "Firefox" }, { value: "brave", text: "Brave" }]
                         current: page.youtube ? page.youtube.cookiesBrowser : ""
                         onPicked: (v) => page.youtube.cookiesBrowser = v
                     }
                 }
-                SettingsRow {
-                    label: qsTr("Downloads folder")
-                    hint: page.youtube ? page.youtube.downloadFolder : ""
-                    PillButton { text: qsTr("Open"); icon: "folder"; onClicked: page.youtube.openDownloadsFolder() }
-                }
-                SettingsRow {
-                    label: qsTr("If Discover shows nothing")
-                    hint: qsTr("Saves exactly what YouTube answered, so the page can be fixed if YouTube changed its format.")
-                    PillButton { text: qsTr("Save feed details"); onClicked: page.youtube.saveFeedDiagnostics() }
-                }
             }
-
-            // ---- System media controls ----
-            SettingsSection {
-                title: qsTr("System media controls")
-                visible: page.media !== undefined && page.media !== null
-                SettingsRow {
-                    label: page.media ? page.media.backend : ""
-                    hint: page.media ? page.media.description : ""
-                    Text {
-                        text: page.media && page.media.active ? qsTr("Active") : qsTr("Not active")
-                        color: page.media && page.media.active ? Theme.accentBright : Theme.textTertiary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 12
-                    }
-                }
-            }
-
             // ---- Plugins ----
             SettingsSection {
                 title: qsTr("Plugins")
@@ -460,15 +684,78 @@ PageFrame {
                 }
             }
 
-            // ---- Profile ----
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
+                visible: page.category === "offline"
+
             SettingsSection {
-                title: qsTr("Profile")
-                visible: page.settings !== undefined && page.settings !== null
+                title: qsTr("Downloads")
+                visible: page.youtube !== undefined && page.youtube !== null
                 SettingsRow {
-                    label: page.settings && page.settings.profileName.length > 0 ? page.settings.profileName : qsTr("No name set")
-                    hint: qsTr("Shown in the top corner. Stays on this computer.")
-                    PillButton { text: qsTr("Edit"); icon: "person"; onClicked: App.editProfile() }
+                    label: qsTr("Downloads folder")
+                    hint: page.youtube ? page.youtube.downloadFolder : ""
+                    PillButton { text: qsTr("Open"); icon: "folder"; onClicked: page.youtube.openDownloadsFolder() }
                 }
+            }
+            SoonCard {
+                title: qsTr("Offline")
+                text: qsTr("Offline playlists, storage limits and download rules are coming soon.")
+            }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
+                visible: page.category === "quality"
+
+            SoonCard {
+                title: qsTr("Media quality")
+                text: qsTr("Streaming quality, download quality and data saver options are coming soon.")
+            }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
+                visible: page.category === "about"
+
+            SettingsSection {
+                title: qsTr("About Lyric")
+                subtitle: qsTr("Lyric Media Engine: a desktop music and video player written in C++20 with Qt 6. It is a personal project and plays your own files and online music for personal use.")
+                SettingsRow { label: qsTr("Playback"); hint: qsTr("FFmpeg decoding, 10-band equalizer, crossfeed, loudness-matched crossfades; libmpv for video."); Item { width: 1; height: 1 } }
+            }
+            SettingsSection {
+                title: qsTr("Support")
+                visible: page.youtube !== undefined && page.youtube !== null
+                SettingsRow {
+                    label: qsTr("Test online features")
+                    hint: page.youtube && page.youtube.diagnosticReport.length > 0
+                          ? page.youtube.diagnosticReport
+                          : qsTr("Checks yt-dlp, ffmpeg, https, a picture, and how long finding and starting a song takes.")
+                    PillButton {
+                        text: page.youtube && page.youtube.diagnosing ? qsTr("Testing...") : qsTr("Run test")
+                        enabled: page.youtube && !page.youtube.diagnosing
+                        onClicked: page.youtube.diagnose()
+                    }
+                }
+                SettingsRow {
+                    visible: page.youtube && page.youtube.streamLog.length > 0
+                    label: qsTr("Recent streams")
+                    hint: page.youtube ? page.youtube.streamLog.slice(-6).join("\n") : ""
+                }
+                SettingsRow {
+                    label: qsTr("If Discover shows nothing")
+                    hint: qsTr("Saves exactly what the service answered, so the page can be fixed if it changed its format.")
+                    PillButton { text: qsTr("Save feed details"); onClicked: page.youtube.saveFeedDiagnostics() }
+                }
+            }
+            SoonCard {
+                title: qsTr("Support")
+                text: qsTr("Help pages and a way to send feedback are coming soon.")
+            }
             }
         }
     }

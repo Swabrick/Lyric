@@ -57,6 +57,8 @@ struct AudioDecoder::Impl {
     SwrContext* swrCtx = nullptr;
     AVIOContext* ioCtx = nullptr;  // our custom reader; FFmpeg does NOT free it for us
     int streamIndex = -1;
+    int outputRate = 0;      // 0 = the file's own
+    int outputChannels = 0;  // 0 = the file's own
     bool networkStream = false;    // opened through a stream address: probe lightly, every byte costs time
 
     void cleanup() {
@@ -76,6 +78,11 @@ struct AudioDecoder::Impl {
         streamIndex = -1;
     }
 };
+
+void AudioDecoder::setOutputFormat(int sampleRate, int channelCount) {
+    impl_->outputRate = sampleRate > 0 ? sampleRate : 0;
+    impl_->outputChannels = channelCount > 0 ? channelCount : 0;
+}
 
 AudioDecoder::AudioDecoder() : impl_(std::make_unique<Impl>()) {}
 
@@ -198,15 +205,24 @@ bool AudioDecoder::decode(IInputStream& input,
         return false;
     }
 
-    // Output format: interleaved float32, same sample rate and channel
-    // layout as the source file. Resampling every track to one common
-    // rate comes later, once the crossfade engine needs tracks to share
-    // a rate so they can be blended together.
+    // Output format: interleaved float32 at the requested sample rate and channel count (or the file's own
+    // when none was asked for). libswresample converts the rate and mixes the channels (mono to stereo,
+    // surround down to stereo) so the engine always gets what it expects.
+    const int sourceRate = impl.codecCtx->sample_rate;
+    const int outRate = impl.outputRate > 0 ? impl.outputRate : sourceRate;
+    AVChannelLayout outLayout{};
+    if (impl.outputChannels > 0 && impl.outputChannels != impl.codecCtx->ch_layout.nb_channels) {
+        av_channel_layout_default(&outLayout, impl.outputChannels);
+    } else {
+        av_channel_layout_copy(&outLayout, &impl.codecCtx->ch_layout);
+    }
     int ret = swr_alloc_set_opts2(
         &impl.swrCtx,
-        &impl.codecCtx->ch_layout, AV_SAMPLE_FMT_FLT, impl.codecCtx->sample_rate,
-        &impl.codecCtx->ch_layout, impl.codecCtx->sample_fmt, impl.codecCtx->sample_rate,
+        &outLayout, AV_SAMPLE_FMT_FLT, outRate,
+        &impl.codecCtx->ch_layout, impl.codecCtx->sample_fmt, sourceRate,
         0, nullptr);
+    const int outChannels = outLayout.nb_channels;
+    av_channel_layout_uninit(&outLayout);
 
     if (ret < 0 || !impl.swrCtx || swr_init(impl.swrCtx) < 0) {
         std::cerr << "AudioDecoder: failed to set up resampler\n";
@@ -214,8 +230,8 @@ bool AudioDecoder::decode(IInputStream& input,
         return false;
     }
 
-    outInfo.sampleRate = impl.codecCtx->sample_rate;
-    outInfo.channelCount = impl.codecCtx->ch_layout.nb_channels;
+    outInfo.sampleRate = outRate;
+    outInfo.channelCount = outChannels;
     outInfo.durationSeconds = (stream->duration > 0 && stream->time_base.den > 0)
         ? stream->duration * av_q2d(stream->time_base)
         : (impl.formatCtx->duration > 0
@@ -270,7 +286,7 @@ bool AudioDecoder::decode(IInputStream& input,
                         skip = static_cast<int>(std::lround((seekTarget - nextPositionSeconds) * outInfo.sampleRate));
                         skip = std::min(skip, std::max(convertedSamples, 0));
                     }
-                    nextPositionSeconds += static_cast<double>(frame->nb_samples) / outInfo.sampleRate;
+                    nextPositionSeconds += static_cast<double>(frame->nb_samples) / sourceRate;  // the frame's length in the file's own rate
 
                     if (convertedSamples > skip && onSamples) {
                         onSamples(outputBuffer.data() + static_cast<std::size_t>(skip) * outInfo.channelCount,

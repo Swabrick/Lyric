@@ -33,6 +33,10 @@ public:
     void setConfiguredPaths(const QString& ytdlp, const QString& ffmpeg);
     /// "chrome", "edge", "firefox", ... : lets yt-dlp use that browser's YouTube login (age limits, Premium).
     void setCookiesBrowser(const QString& browser);
+    QString cookiesBrowser() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return cookiesBrowser_;
+    }
 
     QString executable() const;  ///< "" if not found
     QString ffmpeg() const;      ///< "" if not found

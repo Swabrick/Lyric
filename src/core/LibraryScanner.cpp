@@ -40,8 +40,17 @@ ScanResult scanFolder(LibraryDatabase& db, const std::string& folder,
     // Pass 1: find the audio files, so progress can be shown as a percentage.
     std::vector<fs::path> files;
     std::error_code ec;
-    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-         !ec && it != end; it.increment(ec)) {
+    if (!fs::is_directory(root, ec) || ec) {
+        result.complete = false;  // a drive that is not plugged in, a renamed folder: say nothing about its songs
+        return result;
+    }
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+    const fs::recursive_directory_iterator end;
+    if (ec) {
+        result.complete = false;
+        return result;
+    }
+    while (it != end) {
         if (cancel && cancel->load()) {
             result.cancelled = true;
             return result;
@@ -49,6 +58,11 @@ ScanResult scanFolder(LibraryDatabase& db, const std::string& folder,
         std::error_code entryEc;
         if (it->is_regular_file(entryEc) && hasAudioExtension(it->path())) {
             files.push_back(it->path());
+        }
+        it.increment(ec);
+        if (ec) {
+            result.complete = false;  // the walk stopped part way (a disconnected share): what was not visited is not "gone"
+            break;
         }
     }
 
@@ -73,7 +87,12 @@ ScanResult scanFolder(LibraryDatabase& db, const std::string& folder,
 
         std::error_code statEc;
         const std::int64_t modified = toSeconds(fs::last_write_time(file, statEc));
-        const std::int64_t size = static_cast<std::int64_t>(fs::file_size(file, statEc));
+        std::error_code sizeEc;
+        const std::int64_t size = static_cast<std::int64_t>(fs::file_size(file, sizeEc));
+        if (statEc || sizeEc) {
+            ++result.failed;  // seen, but its date or size cannot be read now: keep whatever the library knows of it
+            continue;
+        }
         const std::optional<FileStamp> known = db.stampFor(utf8);
         if (known && known->modifiedAt == modified && known->sizeBytes == size) {
             ++result.unchanged;
@@ -82,8 +101,7 @@ ScanResult scanFolder(LibraryDatabase& db, const std::string& folder,
 
         const auto meta = readMetadata(utf8);
         if (!meta) {
-            ++result.failed;
-            present.erase(utf8);
+            ++result.failed;  // not readable right now (still being written, locked): the file is there, so its record stays
             continue;
         }
         LibraryTrack track;
@@ -110,7 +128,7 @@ ScanResult scanFolder(LibraryDatabase& db, const std::string& folder,
     db.commitBatch();
 
     // Files that vanished are only forgotten after a complete scan.
-    if (!result.cancelled) {
+    if (!result.cancelled && result.complete) {
         result.removed = db.removeTracksNotIn(folder, present);
     }
     return result;

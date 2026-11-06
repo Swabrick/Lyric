@@ -121,6 +121,8 @@ Item {
             durationText: model.durationText
             cover: model.cover
             liked: model.liked
+            unplayable: model.unplayable === true
+            explicit: model.explicit === true
             current: root.player && root.player.currentPath === model.path
             onActivated: root.library.playModelRow(list.model, index)
         }

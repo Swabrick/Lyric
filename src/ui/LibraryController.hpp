@@ -126,6 +126,9 @@ public slots:
     /// Plays `model`'s songs starting at `row` (the rest of the list follows).
     void playModelRow(QObject* model, int row);
     void playPath(const QString& path);
+    /// Plays this song and then songs that go with it (same artist or genre, similar tempo and energy, near years),
+    /// instead of the list it was picked from. Used when a song is chosen from search results.
+    void playSimilar(const QString& path);
     void enqueuePath(const QString& path);
     void playNextPath(const QString& path);
     /// Shuffles the whole library with its persistent deck (no song repeats until all have played).
@@ -164,6 +167,9 @@ public slots:
 
     /// Re-reads every list from the database (after a scan, a like, a play, ...).
     void refresh();
+    /// "Show unplayable songs": songs whose file is missing are listed (dimmed) instead of hidden.
+    void setShowUnplayable(bool show);
+    bool showUnplayable() const { return showUnplayable_; }
 
 signals:
     void libraryChanged();
@@ -179,6 +185,9 @@ private slots:
     void onScanFinished(int added, int updated, int removed, int failed, bool cancelled);
 
 private:
+    /// Songs from the library that go with `path` (see core::pickSimilar); empty if `path` is not in the library.
+    QStringList similarPaths(const QString& path, int count) const;
+    bool showUnplayable_ = false;
     void startScan();
     void refreshRecent();
     void reloadDetail();

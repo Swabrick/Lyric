@@ -42,7 +42,13 @@ public:
     static bool isRemote(const std::string& path);
 
     AudioDecoder();
-    ~AudioDecoder();  // defined in the .cpp, where Impl is a complete type
+    ~AudioDecoder();
+
+    /// The format the samples are delivered in. 0 keeps the file's own value. The engine asks for its own
+    /// rate and channel count, so every track reaches the mixer in one format whatever the file is:
+    /// 44.1 kHz and 48 kHz songs both play at the right speed, a mono song comes out on both channels and a
+    /// surround song is folded down to stereo. `StreamInfo` then reports the delivered format.
+    void setOutputFormat(int sampleRate, int channelCount);  // defined in the .cpp, where Impl is a complete type
 
     AudioDecoder(const AudioDecoder&) = delete;
     AudioDecoder& operator=(const AudioDecoder&) = delete;

@@ -19,15 +19,15 @@ QtObject {
     readonly property color sidebarBg: glass ? Qt.rgba(0.043, 0.059, 0.067, 0.45) : "#0B0F11"
     readonly property color panelBg: glass ? Qt.rgba(0.055, 0.071, 0.082, 0.72) : "#0E1215"       // main content panels
     readonly property color sidePanelBg: glass ? Qt.rgba(0.063, 0.078, 0.082, 0.72) : "#101415"   // right-hand column panels
-    readonly property color panelBorder: "#151A1C"
-    readonly property color pill: "#1B1E1F"          // search field, inactive chips
-    readonly property color pillHover: "#242729"
-    readonly property color navActive: "#232424"     // selected sidebar row
-    readonly property color navHover: "#161A1C"
-    readonly property color hairline: "#1A1F21"      // dividers
+    readonly property color panelBorder: "#202629"
+    readonly property color pill: "#191F22"          // search field, inactive chips
+    readonly property color pillHover: "#252D31"
+    readonly property color navActive: "#20282B"     // selected sidebar row
+    readonly property color navHover: "#171F22"
+    readonly property color hairline: "#20272A"      // dividers
 
     // ---- Accent (the warm peach of the mockups) ----
-    readonly property color accent: "#E9D2C1"        // chip fill, icons, logo
+    readonly property color accent: "#EBD5C5"        // chip fill, icons, logo
     readonly property color accentBright: "#F8E3CF"  // active indicator
     readonly property color accentText: "#1B1716"      // text drawn on top of accent fills
 
@@ -40,12 +40,12 @@ QtObject {
     // ---- Geometry ----
     readonly property int sidebarWidth: 211
     readonly property int topBarHeight: 63
-    readonly property int searchHeight: 36
+    readonly property int searchHeight: 40
     readonly property int sidePanelWidth: 262
     readonly property int gutter: 14                 // gap between panels
     readonly property int windowMarginRight: 15
     readonly property int windowMarginBottom: 10
-    readonly property int panelRadius: 14
+    readonly property int panelRadius: 16
     readonly property int rowRadius: 12
     readonly property int thumbRadius: 6
     readonly property int navItemWidth: 186
@@ -54,8 +54,8 @@ QtObject {
 
     // ---- Typography ----
     readonly property string fontFamily: "Inter"
-    readonly property int fontTitle: 24              // "Your Library"
-    readonly property int fontSection: 16            // "Recently Played"
+    readonly property int fontTitle: 26              // "Your Library"
+    readonly property int fontSection: 17            // "Recently Played"
     readonly property int fontBody: 14                // nav labels
     readonly property int fontSmall: 12
     readonly property int fontCaption: 11

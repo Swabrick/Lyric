@@ -10,7 +10,9 @@ Item {
     property string subtitle: ""
     property string duration: ""
     property bool playable: true
+    property bool explicit: false   // carries the \"E\" tag
     property int number: 0          // shown instead of the picture when > 0 (album track numbers)
+    signal hinted()   // the pointer has rested on the row: a click is likely
     signal activated()
     signal menuRequested(real x, real y)
 
@@ -73,6 +75,17 @@ Item {
         }
     }
 
+    Rectangle {
+        visible: root.explicit
+        anchors.right: lengthText.left
+        anchors.rightMargin: 8
+        anchors.verticalCenter: parent.verticalCenter
+        width: 16
+        height: 16
+        radius: 3
+        color: Theme.textTertiary
+        Text { anchors.centerIn: parent; text: "E"; color: Theme.accentText; font.family: Theme.fontFamily; font.pixelSize: 10; font.weight: Font.Bold }
+    }
     Text {
         id: lengthText
         anchors.right: moreButton.left
@@ -104,6 +117,7 @@ Item {
     }
 
     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+    Timer { interval: 220; running: hover.hovered; repeat: false; onTriggered: root.hinted() }
     TapHandler { onTapped: root.activated() }
     TapHandler {
         acceptedButtons: Qt.RightButton

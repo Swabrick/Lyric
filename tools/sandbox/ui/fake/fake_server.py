@@ -56,6 +56,22 @@ def web_home():
             "lengthText": {"simpleText": "12:34"}}}}}
     return {"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"richGridRenderer": {"contents": [video(i) for i in range(1, 13)]}}}}]}}}
 
+def search_results(query):
+    """What the music search endpoint answers: a Songs shelf (five songs named after the query) and an Albums shelf."""
+    base = abs(hash(query)) % 100000
+    songs = [song(base * 10 + i, f"{query} result {i}", f"{query} artist") for i in range(1, 6)]
+    for i, s in enumerate(songs, 1):
+        r = s["musicResponsiveListItemRenderer"]; vid = f"sr{base:05d}x{i:03d}"
+        r["playlistItemData"] = {"videoId": vid}
+        r["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]["navigationEndpoint"]["watchEndpoint"]["videoId"] = vid
+    albums = [two_row(f"{query} album {i}", f"Album \u2022 {query} artist \u2022 2025", {"browseEndpoint": {"browseId": f"MPREb_{base}_{i}"}}) for i in range(1, 3)]
+    shelves = [{"musicShelfRenderer": {"title": {"runs": [{"text": "Songs"}]}, "contents": songs}},
+               {"musicShelfRenderer": {"title": {"runs": [{"text": "Albums"}]}, "contents": albums}}]
+    if any(w in query for w in ("artists", "similar", "fans")):
+        artists = [two_row(f"{query} Artist {i}", "Artist", {"browseEndpoint": {"browseId": f"UC{base}x{i}"}}) for i in range(1, 4)]
+        shelves.append({"musicShelfRenderer": {"title": {"runs": [{"text": "Artists"}]}, "contents": artists}})
+    return {"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": shelves}}}}]}}}
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -65,10 +81,15 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (extra or {}).items(): self.send_header(k, v)
         self.send_header("Connection", "close"); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0")); self.rfile.read(length)
+        length = int(self.headers.get("Content-Length", "0")); raw = self.rfile.read(length)
         mode = open("/tmp/fake_mode").read().strip() if os.path.exists("/tmp/fake_mode") else ""
         if mode == "junk":
             return self._send(200, b'{"unexpected": {"shape": true}}')
+        if "/search" in self.path:
+            try: query = json.loads(raw).get("query", "")
+            except Exception: query = ""
+            with open("/tmp/fake_searches.log", "a") as f: f.write(query + "\n")
+            return self._send(200, json.dumps(search_results(query)).encode())
         if "ctoken=" in self.path:
             return self._send(200, json.dumps(music_more()).encode())
         if self.headers.get("X-YouTube-Client-Name") == "67":

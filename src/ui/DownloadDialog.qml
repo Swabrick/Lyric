@@ -111,10 +111,10 @@ Item {
                     width: parent.width
                     wrapMode: Text.WordWrap
                     text: root.format === "opus" || root.format === "m4a"
-                          ? qsTr("Keeps YouTube's own audio as it is, with no quality lost to converting.")
+                          ? qsTr("Keeps the original audio as it is, with no quality lost to converting.")
                           : (root.format === "flac" || root.format === "wav" || root.format === "alac"
-                             ? qsTr("Lossless container: the file is bigger, but it cannot be better than YouTube's source audio.")
-                             : qsTr("Converted from YouTube's audio."))
+                             ? qsTr("Lossless container: the file is bigger, but it cannot be better than the source audio.")
+                             : qsTr("Converted from the original audio."))
                     color: Theme.textTertiary
                     font.family: Theme.fontFamily
                     font.pixelSize: 11

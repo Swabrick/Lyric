@@ -9,8 +9,10 @@ Rectangle {
     required property var model
     property var player
     property int rowCount: 0
+    readonly property int playingRow: player ? player.queue.currentRow : 0
 
     height: 52
+    opacity: model.played ? 0.55 : 1  // songs that already played are shown dimmed
     radius: 10
     color: model.current ? "#333130" : (hover.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
     Behavior on color { ColorAnimation { duration: Theme.hoverMs } }
@@ -74,6 +76,7 @@ Rectangle {
 
     Item {
         id: tools
+        z: 2
         anchors.right: parent.right
         anchors.rightMargin: 10
         anchors.verticalCenter: parent.verticalCenter
@@ -98,7 +101,7 @@ Rectangle {
 
             Repeater {
                 model: [
-                    { icon: "chevronDown", flip: true, enabled: row.index > 1, action: "up" },
+                    { icon: "chevronDown", flip: true, enabled: row.index > row.playingRow + 1, action: "up" },
                     { icon: "chevronDown", flip: false, enabled: row.index < row.rowCount - 1, action: "down" },
                     { icon: "close", flip: false, enabled: true, action: "remove" }
                 ]
@@ -130,7 +133,11 @@ Rectangle {
 
     HoverHandler { id: hover; cursorShape: row.model.current ? Qt.ArrowCursor : Qt.PointingHandCursor }
     TapHandler {
-        // Tool buttons sit on top and take their own taps first.
-        onTapped: if (!row.model.current) row.player.playQueueRow(row.index)
+        // Child tool taps are also observed by parent TapHandlers in some Qt input paths.
+        // Never treat a tap inside the controls strip as a request to play this row.
+        onTapped: (point) => {
+            const inTools = row.showTools && point.position.x >= tools.x;
+            if (!inTools && !row.model.current) row.player.playQueueRow(row.index);
+        }
     }
 }

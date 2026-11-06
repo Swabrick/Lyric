@@ -69,10 +69,10 @@ int main(int argc,char**argv){
   // Next / previous.
   click(797,289);
   CHECK(until([&]{return player.title()=="Midnight Drive";}),"next -> Midnight Drive");
-  CHECK(until([&]{return player.queue()->rowCount()==4;}),"queue shrinks to 4");
+  CHECK(until([&]{return player.queue()->rowCount()-player.queue()->currentRow()==4;}),"playing + upcoming shrinks to 4 (the played song stays above)");
   click(654,289);   // previous within 3 s of the start goes back
   CHECK(until([&]{return player.title()=="Synthwave Rising";},6000),"previous (early in track) goes back");
-  CHECK(until([&]{return player.queue()->rowCount()==5;}),"queue is [Synthwave, Midnight, Better, Lost, Ocean] again");
+  CHECK(until([&]{return player.queue()->rowCount()-player.queue()->currentRow()==5;}),"playing + upcoming is [Synthwave, Midnight, Better, Lost, Ocean] again");
   QTest::qWait(3500);
   click(654,289);   // after >3 s previous just restarts
   CHECK(until([&]{return player.position()<1.0 && player.title()=="Synthwave Rising";},3000),"previous (after 3 s) restarts the track");
@@ -80,11 +80,11 @@ int main(int argc,char**argv){
   // Click a queue row: third row (Better Days) at y ~ 410.
   click(1070,410);
   CHECK(until([&]{return player.title()=="Better Days";},6000),"clicking a queue row plays it");
-  CHECK(until([&]{return player.queue()->rowCount()==3;}),"queue is now [Better, Lost, Ocean]");
+  CHECK(until([&]{return player.queue()->rowCount()-player.queue()->currentRow()==3;}),"queue is now [Better, Lost, Ocean]");
 
   // Late enqueue.
   player.enqueueFiles({urls[0]});
-  CHECK(until([&]{return player.queue()->rowCount()==4;}),"enqueueFiles appends to the queue");
+  CHECK(until([&]{return player.queue()->rowCount()-player.queue()->currentRow()==4;}),"enqueueFiles appends to the queue");
 
   // Ctrl+Right skips; end of queue finishes.
   for(int i=0;i<4;i++){ QTest::keyClick(win,Qt::Key_Right,Qt::ControlModifier); QTest::qWait(250);} 

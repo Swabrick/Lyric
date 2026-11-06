@@ -82,6 +82,7 @@ int main(int argc,char**argv){
   // 4) Repeat one repeats the same song.
   { auto p=makePlayer("",600); QStringList heard; QObject::connect(p.get(),&PlayerController::trackStarted,[&](const QString&s){heard<<s;});
     p->playContext("ctx",paths,2,0); CHECK(waitFor([&]{return p->state()=="playing";},10000)); p->setRepeat("one"); CHECK(waitFor([&]{return heard.size()>=3;},60000));
+    // (known, older: a song already mixed in ahead of the speakers when Repeat One is chosen still plays once more.)
     CHECK(heard[0]==paths[2]); CHECK(heard[1]==paths[2]); CHECK(heard[2]==paths[2]); }
   // 5) In order: lookahead size, queue editing.
   { auto p=makePlayer("",96); p->playContext("ctx",paths,0,0); CHECK(waitFor([&]{return p->state()=="playing"&&p->queue()->rowCount()>=7;}));
@@ -95,7 +96,53 @@ int main(int argc,char**argv){
     CHECK(!p->removeQueueRow(0)); // the playing row can't be removed
     p->playNext(paths[7]); CHECK(waitFor([&]{ for(int r=1;r<p->queue()->rowCount();++r) if(title(r)=="Song7"&&editable(r)) return true; return false;}));
     // clicking a row plays it
-    p->playQueueRow(3); CHECK(waitFor([&]{return p->title()==title(0)&&p->title()!="Song0";}));
+    p->playQueueRow(3); CHECK(waitFor([&]{return p->title()==title(p->queue()->currentRow())&&p->title()!="Song0";}));
+  }
+  // 5b) Songs that already played stay in the list (above the playing one) and can be played again.
+  { auto p=makePlayer("",96); p->playContext("ctx",paths,0,0); CHECK(waitFor([&]{return p->state()=="playing"&&p->queue()->rowCount()>=7;}));
+    auto title=[&](int r){return p->queue()->data(p->queue()->index(r),lyric::ui::QueueModel::TitleRole).toString();};
+    auto played=[&](int r){return p->queue()->data(p->queue()->index(r),lyric::ui::QueueModel::PlayedRole).toBool();};
+    CHECK(p->queue()->currentRow()==0);
+    p->next(); CHECK(waitFor([&]{return p->title()=="Song1"&&p->queue()->currentRow()==1;}));
+    CHECK(title(0)=="Song0"); CHECK(played(0)); CHECK(!played(1));
+    p->next(); CHECK(waitFor([&]{return p->title()=="Song2"&&p->queue()->currentRow()==2;}));
+    CHECK(title(0)=="Song0"&&title(1)=="Song1"&&played(0)&&played(1));
+    // editing rows still counts from the playing row
+    const int last=p->queue()->rowCount()-1; CHECK(p->queue()->data(p->queue()->index(last),lyric::ui::QueueModel::EditableRole).toBool());
+    CHECK(!p->removeQueueRow(0)); CHECK(!p->removeQueueRow(2));
+    // clicking a played song goes back to it, and the songs after it follow in order
+    p->playQueueRow(0); CHECK(waitFor([&]{return p->title()=="Song0"&&p->queue()->currentRow()==0;}));
+    CHECK(title(1)=="Song1"); CHECK(title(2)=="Song2");
+    p->next(); CHECK(waitFor([&]{return p->title()=="Song1";})); p->next(); CHECK(waitFor([&]{return p->title()=="Song2";}));
+    // previous walks all the way back
+    p->previous(); CHECK(waitFor([&]{return p->title()=="Song1";})); p->previous(); CHECK(waitFor([&]{return p->title()=="Song0";}));
+    // jumping ahead in an ordered list keeps the songs jumped over reachable
+    p->playQueueRow(3); CHECK(waitFor([&]{return p->title()=="Song3";}));
+    p->previous(); CHECK(waitFor([&]{return p->title()=="Song2";})); p->previous(); CHECK(waitFor([&]{return p->title()=="Song1";}));
+  }
+  // 5d) Forwarding must never show a song twice in the queue list, not even for an instant.
+  for(const bool shuffleOn:{false,true}){ for(auto*e:{"","-wal","-shm"}) std::filesystem::remove((deck+e).toStdString());
+    auto p=makePlayer(shuffleOn?deck:QString(),96); p->setShuffle(shuffleOn); p->playContext("dup",paths,0,0); CHECK(waitFor([&]{return p->state()=="playing";}));
+    int dupSeen=0; QString dupWhat;
+    auto inspect=[&]{ QStringList seen; for(int r=0;r<p->queue()->rowCount();++r){ const QString t=p->queue()->data(p->queue()->index(r),lyric::ui::QueueModel::TitleRole).toString(); if(seen.contains(t)){++dupSeen; dupWhat=seen.join(",")+"|"+t;} seen<<t; } };
+    QObject::connect(p->queue(),&lyric::ui::QueueModel::itemsReset,inspect);
+    for(int i=0;i<6;++i){ p->next(); waitFor([]{return false;},i%2?30:250); }
+    waitFor([]{return false;},1500);
+    if(dupSeen) std::cout<<"duplicate rows seen: "<<dupWhat.toStdString()<<"\n";
+    CHECK(dupSeen==0);
+  }
+  // 5c) The same with shuffle: nothing that played disappears, and going back finds the same songs.
+  { for(auto*e:{"","-wal","-shm"}) std::filesystem::remove((deck+e).toStdString());
+    auto p=makePlayer(deck,96); p->setShuffle(true); p->playContext("pl2",paths,0,0); CHECK(waitFor([&]{return p->state()=="playing";}));
+    QStringList heard; heard<<p->title();
+    for(int i=0;i<3;++i){ const QString was=p->title(); p->next(); CHECK(waitFor([&]{return p->title()!=was;})); heard<<p->title(); }
+    CHECK(p->queue()->currentRow()==3);
+    auto title=[&](int r){return p->queue()->data(p->queue()->index(r),lyric::ui::QueueModel::TitleRole).toString();};
+    CHECK(title(0)==heard[0]&&title(1)==heard[1]&&title(2)==heard[2]);
+    p->previous(); CHECK(waitFor([&]{return p->title()==heard[2];}));
+    p->previous(); CHECK(waitFor([&]{return p->title()==heard[1];}));
+    p->playQueueRow(0); CHECK(waitFor([&]{return p->title()==heard[0];}));
+    p->next(); CHECK(waitFor([&]{return p->title()==heard[1];})); p->next(); CHECK(waitFor([&]{return p->title()==heard[2];}));
   }
   // 6) Turning shuffle on/off mid-playlist keeps the current song and doesn't repeat it
   { for(auto*e:{"","-wal","-shm"}) std::filesystem::remove((deck+e).toStdString());
@@ -103,11 +150,18 @@ int main(int argc,char**argv){
     p->setShuffle(true); CHECK(waitFor([&]{return p->queue()->rowCount()>=7;}));
     bool dup=false; for(int r=1;r<p->queue()->rowCount();++r) if(p->queue()->data(p->queue()->index(r),lyric::ui::QueueModel::TitleRole).toString()=="Song3") dup=true; CHECK(!dup);
     CHECK(!p->deckSummary().isEmpty()); std::cout<<"summary="<<p->deckSummary().toStdString()<<"\n";
-    p->setShuffle(false); CHECK(waitFor([&]{return p->queue()->rowCount()>=2&&p->queue()->data(p->queue()->index(1),lyric::ui::QueueModel::TitleRole).toString()=="Song4";}));
+    p->setShuffle(false); CHECK(waitFor([&]{return p->queue()->rowCount()>p->queue()->currentRow()+1&&p->queue()->data(p->queue()->index(p->queue()->currentRow()+1),lyric::ui::QueueModel::TitleRole).toString()=="Song4";}));
   }
   // 7) Autoplay continues into the library when the context ends.
   { auto p=makePlayer("",2400); p->setLibraryProvider([&]{return paths;}); p->setAutoplay(true); QStringList heard; QObject::connect(p.get(),&PlayerController::trackStarted,[&](const QString&s){heard<<s;});
     p->playContext("ctx",paths.mid(0,2),0,0); CHECK(waitFor([&]{return heard.size()>=5;},60000)); CHECK(heard.size()>=5); }
+  // 7b) Autoplay picks songs that go with the one just heard, when the library can say which.
+  { auto p=makePlayer("",2400); p->setLibraryProvider([&]{return paths;});
+    QStringList asked; const QStringList likeSeed=paths.mid(3,5);
+    p->setSimilarProvider([&](const QString& seed){ asked<<seed; return likeSeed; });
+    p->setAutoplay(true); QStringList heard; QObject::connect(p.get(),&PlayerController::trackStarted,[&](const QString&s){heard<<s;});
+    p->playContext("ctx",paths.mid(0,2),0,0); CHECK(waitFor([&]{return heard.size()>=5;},60000));
+    CHECK(!asked.isEmpty()); CHECK(heard.size()>=5&&likeSeed.contains(heard[3])&&likeSeed.contains(heard[4])); }
   // 8) Settings persist and are applied to the engine/player at start-up.
   { std::filesystem::remove("/tmp/ctl_settings.ini");
     { auto p=makePlayer(""); lyric::ui::SettingsController s(p.get(),"/tmp/ctl_settings.ini");

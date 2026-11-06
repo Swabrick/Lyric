@@ -26,7 +26,7 @@ Panel {
         anchors.rightMargin: 16
         y: 28 - height / 2
         text: root.player && root.player.queue.count > 0
-              ? qsTr("%n song(s)", "", root.player.queue.count) : ""
+              ? qsTr("%n song(s)", "", root.player.queue.count - root.player.queue.currentRow) : ""
         color: Theme.textTertiary
         font.family: Theme.fontFamily
         font.pixelSize: 11
@@ -43,6 +43,17 @@ Panel {
         boundsBehavior: Flickable.StopAtBounds
         spacing: 2
 
+        // Songs that already played sit above the playing one: after every rebuild show the playing one first.
+        Connections {
+            target: root.player ? root.player.queue : null
+            function onItemsReset() {
+                Qt.callLater(function() {
+                    if (root.player && root.player.queue.count > 0)
+                        list.positionViewAtIndex(root.player.queue.currentRow, ListView.Beginning)
+                })
+            }
+        }
+
         delegate: Rectangle {
             id: row
             required property int index
@@ -51,6 +62,7 @@ Panel {
             width: list.width
             height: 52
             radius: 10
+            opacity: model.played ? 0.55 : 1
             color: model.current ? "#333130" : (hover.hovered ? Qt.rgba(1, 1, 1, 0.04) : "transparent")
             Behavior on color { ColorAnimation { duration: Theme.hoverMs } }
 

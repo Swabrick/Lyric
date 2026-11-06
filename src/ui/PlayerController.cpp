@@ -1,5 +1,12 @@
 #include "PlayerController.hpp"
 
+#include "Lyric/core/MoodClassifier.hpp"
+
+#include <QDateTime>
+#include <filesystem>
+#include <optional>
+#include <set>
+
 #include "CoverImageProvider.hpp"
 #include "LyricsModel.hpp"
 #include "QueueModel.hpp"
@@ -29,7 +36,7 @@ constexpr int kPollIntervalMs = 16;          // ~60 Hz
 constexpr int kQueueSyncEveryTicks = 4;      // the upcoming list is checked every ~64 ms
 constexpr int kAnalysisPollEveryTicks = 15;  // ~4 times a second while waiting
 constexpr double kRestartThresholdSeconds = 3.0;
-constexpr std::size_t kMaxHistory = 500;
+constexpr std::size_t kShownHistory = 200;  // played songs kept visible above the playing one
 
 // Engine paths are UTF-8 on every platform (PathUtil.hpp).
 QString fromEngine(const std::string& path) {
@@ -64,7 +71,43 @@ PlayerController::PlayerController(std::unique_ptr<lyric::core::AudioEngine> eng
     timer_.start();
 }
 
+void PlayerController::setHistoryFile(const QString& path) {
+    historyFile_ = path;
+    log_.load(std::filesystem::path(path.toStdWString()));
+    saveHistoryTimer_.setSingleShot(true);
+    saveHistoryTimer_.setInterval(20000);
+    connect(&saveHistoryTimer_, &QTimer::timeout, this, &PlayerController::flushHistory);
+}
+
+void PlayerController::flushHistory() {
+    if (!historyFile_.isEmpty()) {
+        log_.save(std::filesystem::path(historyFile_.toStdWString()));
+    }
+}
+
+lyric::core::TasteSummary PlayerController::taste() const {
+    lyric::core::TasteSummary summary;
+    const std::int64_t now = QDateTime::currentSecsSinceEpoch();
+    summary.artists = log_.topArtists(now, 12);
+    summary.genres = log_.topGenres(now, 6);
+    std::set<std::string> seen;
+    for (const lyric::core::PlayRecord& r : log_.recents(14)) {
+        if (!r.artist.empty() && seen.insert(r.artist).second) summary.recentArtists.push_back(r.artist);
+        if (!r.title.empty()) summary.recentTitles.push_back(r.artist.empty() ? r.title : r.title + " " + r.artist);
+    }
+    return summary;
+}
+
+void PlayerController::setGenreHint(const QString& address, const QString& genre) {
+    const std::string genreName = lyric::core::canonicalGenre(genre.toStdString());
+    if (genreName.empty()) {
+        return;
+    }
+    genreHints_[toEngine(address)] = genreName;
+}
+
 PlayerController::~PlayerController() {
+    flushHistory();
     timer_.stop();
     if (feeder_) {
         feeder_->clearContext();  // tracks drawn but never heard go back into the deck
@@ -104,7 +147,15 @@ void PlayerController::setLibraryProvider(std::function<QStringList()> provider)
     }
     feeder_->setAutoplay(autoplay_, [this]() {
         std::vector<std::string> out;
-        const QStringList all = libraryProvider_ ? libraryProvider_() : QStringList();
+        QStringList all;
+        // The song the list ends with (or the one playing, when the list is still going).
+        const std::string seed = feeder_ && !feeder_->lastPathOfContext().empty() ? feeder_->lastPathOfContext() : currentPath_;
+        if (similarProvider_ && !seed.empty()) {
+            all = similarProvider_(fromEngine(seed));  // songs like the one just heard
+        }
+        if (all.size() < 4) {
+            all = libraryProvider_ ? libraryProvider_() : QStringList();  // a small library: everything
+        }
         out.reserve(static_cast<std::size_t>(all.size()));
         for (const QString& p : all) {
             out.push_back(toEngine(p));
@@ -201,8 +252,23 @@ void PlayerController::topUp() {
     if (have >= want) {
         return;
     }
-    for (const std::string& path : feeder_->take(want - have, currentPath_)) {
-        engine_->enqueue(path);
+    std::size_t needed = want - have;
+    for (int round = 0; round < 8 && needed > 0; ++round) {  // explicit songs are skipped, so ask again for replacements
+        const std::vector<std::string> taken = feeder_->take(needed, currentPath_);
+        if (taken.empty()) {
+            break;
+        }
+        for (const std::string& path : taken) {
+            if (!allowExplicit_ && explicitPaths_.count(path) != 0) {
+                feeder_->dropped(path);  // handled: it counts as passed over, not as waiting
+                continue;
+            }
+            engine_->enqueue(path);
+            --needed;
+        }
+        if (feeder_->lookahead(kLookahead) == 1 && feeder_->repeat() == lyric::core::RepeatMode::One) {
+            break;
+        }
     }
 }
 
@@ -278,6 +344,7 @@ void PlayerController::refreshContext(const QString& key, const QStringList& pat
 }
 
 int PlayerController::editableIndex(int row) const {
+    row -= shownHistory_;  // rows above the playing song are songs that already played
     if (row < 1) {
         return -1;
     }
@@ -483,8 +550,7 @@ void PlayerController::previous() {
         engine_->seek(0.0);
         return;
     }
-    std::vector<std::string> order{history_.back(), currentPath_};
-    history_.pop_back();
+    std::vector<std::string> order{*history_.popLast(), currentPath_};
     const std::vector<std::string> upcoming = engine_->upcomingPaths();
     order.insert(order.end(), upcoming.begin(), upcoming.end());
     suppressHistoryPush_ = true;  // the track we leave is the next one in line, not a step back
@@ -496,13 +562,39 @@ void PlayerController::seek(double seconds) {
 }
 
 void PlayerController::playQueueRow(int row) {
+    if (row < shownHistory_) {
+        // A song that already played: go back to it. It plays first, then everything that played after it,
+        // the song we leave, and what was waiting.
+        const std::size_t firstShown = history_.size() - static_cast<std::size_t>(shownHistory_);
+        std::vector<std::string> order = history_.rewindTo(firstShown + static_cast<std::size_t>(std::max(row, 0)));
+        if (order.empty()) {
+            return;
+        }
+        if (!currentPath_.empty()) {
+            order.push_back(currentPath_);
+        }
+        const std::vector<std::string> waiting = engine_->upcomingPaths();
+        order.insert(order.end(), waiting.begin(), waiting.end());
+        suppressHistoryPush_ = true;  // the song we leave is ahead in the order, not behind us
+        engine_->playOrder(order);
+        return;
+    }
+    row -= shownHistory_;  // from here on row 0 is the playing track
     if (row <= 0) {
-        return;  // row 0 is the track already playing
+        return;
     }
     const std::vector<std::string> upcoming = engine_->upcomingPaths();
     const std::size_t first = static_cast<std::size_t>(row - 1);
     if (first >= upcoming.size()) {
         return;
+    }
+    if (!(feeder_->hasContext() && feeder_->shuffle())) {
+        // Songs jumped over in an ordered list count as played, so "previous" and the list can reach them.
+        pushHistory(currentPath_);
+        for (std::size_t i = 0; i < first; ++i) {
+            pushHistory(upcoming[i]);
+        }
+        suppressHistoryPush_ = true;
     }
     if (feeder_->hasContext() && feeder_->shuffle()) {
         // Tracks skipped over were drawn but never heard: give them back to the
@@ -594,6 +686,33 @@ void PlayerController::describeExternalTrack(const QString& address, const QStri
     metaCache_[toEngine(address)] = std::move(meta);
 }
 
+bool PlayerController::wasHeard(const QString& address) const {
+    const std::string path = toEngine(address);
+    if (path == currentPath_) {
+        return true;
+    }
+    const std::vector<std::string>& heard = history_.entries();
+    return std::find(heard.begin(), heard.end(), path) != heard.end();
+}
+
+void PlayerController::pushHistory(const std::string& path) {
+    if (path.empty()) {
+        return;
+    }
+    if (!history_.entries().empty() && history_.entries().back() == path) {
+        return;  // the same song twice in a row is one entry (a restart or a repeat, not a second visit)
+    }
+    history_.push(path);
+}
+
+void PlayerController::markExplicit(const QString& address, bool isExplicit) {
+    if (isExplicit) {
+        explicitPaths_.insert(toEngine(address));
+    } else {
+        explicitPaths_.erase(toEngine(address));
+    }
+}
+
 void PlayerController::setExternalCover(const QString& address, const QString& imageFile) {
     CoverImageProvider::setExternalCover(address, imageFile);
     if (fromEngine(currentPath_) != address) {
@@ -624,11 +743,12 @@ const PlayerController::Meta& PlayerController::metaFor(const std::string& path)
 }
 
 void PlayerController::onTrackChanged(const std::string& newPath) {
-    if (!currentPath_.empty() && !suppressHistoryPush_) {
-        history_.push_back(currentPath_);
-        if (history_.size() > kMaxHistory) {
-            history_.erase(history_.begin());
-        }
+    // What was heard of the song we are leaving (a skip counts for little, a full listen for a lot).
+    if (logIndex_ != static_cast<std::size_t>(-1) && duration_ > 1.0) {
+        log_.setFraction(logIndex_, position_ / duration_);
+    }
+    if (!currentPath_.empty() && !suppressHistoryPush_ && newPath != currentPath_) {
+        pushHistory(currentPath_);
     }
     suppressHistoryPush_ = false;
     currentPath_ = newPath;
@@ -654,6 +774,25 @@ void PlayerController::onTrackChanged(const std::string& newPath) {
         lyrics_->setLyrics(*found);
     } else {
         lyrics_->clear();
+    }
+
+    // The listening history: this song has started.
+    {
+        lyric::core::PlayRecord record;
+        record.when = QDateTime::currentSecsSinceEpoch();
+        record.id = newPath;
+        record.title = meta.title.toStdString();
+        record.artist = meta.artist.toStdString();
+        record.online = newPath.rfind("yt://", 0) == 0;
+        record.genre = lyric::core::canonicalGenre(info ? info->genre : std::string());
+        if (record.genre.empty()) {
+            const auto hint = genreHints_.find(newPath);
+            if (hint != genreHints_.end()) record.genre = hint->second;
+        }
+        genre_ = QString::fromStdString(record.genre);
+        mood_.clear();
+        logIndex_ = log_.add(std::move(record));
+        if (!historyFile_.isEmpty()) saveHistoryTimer_.start();
     }
 
     feeder_->trackStarted(newPath);  // a shuffled track now counts as heard
@@ -702,9 +841,10 @@ void PlayerController::updatePalette(const QImage& cover) {
 }
 
 void PlayerController::syncQueue(const std::vector<std::string>& upcoming) {
-    if (queueShown_ && shownCurrent_ == currentPath_ && upcoming == shownUpcoming_) {
+    if (queueShown_ && shownCurrent_ == currentPath_ && upcoming == shownUpcoming_ && shownHistoryTotal_ == history_.size()) {
         return;
     }
+    shownHistoryTotal_ = history_.size();
     shownUpcoming_ = upcoming;
     shownCurrent_ = currentPath_;
     queueShown_ = true;
@@ -715,7 +855,7 @@ void PlayerController::syncQueue(const std::vector<std::string>& upcoming) {
     std::size_t position = 0;
 
     QVector<QueueModel::Item> items;
-    auto add = [&](const std::string& path, bool current) {
+    auto add = [&](const std::string& path, bool current, bool played = false) {
         const Meta& meta = metaFor(path);
         QueueModel::Item item;
         item.title = meta.title;
@@ -723,9 +863,17 @@ void PlayerController::syncQueue(const std::vector<std::string>& upcoming) {
         item.durationSeconds = meta.durationSeconds;
         item.cover = QUrl(CoverImageProvider::urlForPath(fromEngine(path)));
         item.current = current;
-        item.editable = !current && position >= ahead;
+        item.played = played;
+        item.editable = !current && !played && position >= ahead;
         items.push_back(std::move(item));
     };
+    // Songs that already played stay in the list, above the playing one.
+    const std::vector<std::string>& heard = history_.entries();
+    const std::size_t shown = std::min(heard.size(), kShownHistory);
+    shownHistory_ = static_cast<int>(shown);
+    for (std::size_t i = heard.size() - shown; i < heard.size(); ++i) {
+        add(heard[i], false, true);
+    }
     if (!currentPath_.empty()) {
         add(currentPath_, true);
     }
@@ -755,6 +903,13 @@ void PlayerController::pollAnalysis() {
                 keyName_.replace(QStringLiteral(" major"), QStringLiteral(" Major"));
             }
             energy_ = result->energy;
+            {
+                const bool minor = keyName_.contains(QLatin1String("Minor"));
+                const lyric::core::Mood m = lyric::core::classifyMood({static_cast<double>(bpm_), energy_ / 10.0,
+                                                                       keyName_.isEmpty() ? std::optional<bool>() : std::optional<bool>(minor)});
+                mood_ = QString::fromLatin1(lyric::core::moodName(m));
+                if (logIndex_ != static_cast<std::size_t>(-1)) log_.setAnalysis(logIndex_, static_cast<double>(bpm_), energy_ / 10.0);
+            }
             analysisState_ = QStringLiteral("ready");
             emit analysisChanged();
         }

@@ -33,6 +33,17 @@ class SettingsController : public QObject {
     Q_PROPERTY(bool loudnessMatching READ loudnessMatching WRITE setLoudnessMatching NOTIFY changed)
     Q_PROPERTY(double targetLufs READ targetLufs WRITE setTargetLufs NOTIFY changed)
     Q_PROPERTY(bool beatSync READ beatSync WRITE setBeatSync NOTIFY changed)
+    Q_PROPERTY(bool tempoSync READ tempoSync WRITE setTempoSync NOTIFY changed)   // speed the next song up/down a little to match tempos
+
+    // ---- Content and visuals ----
+    Q_PROPERTY(bool loopingVisuals READ loopingVisuals WRITE setLoopingVisuals NOTIFY changed)   // short looping visuals while a song plays
+    Q_PROPERTY(bool allowExplicit READ allowExplicit WRITE setAllowExplicit NOTIFY changed)      // explicit ("E") songs may play
+    Q_PROPERTY(bool showUnplayable READ showUnplayable WRITE setShowUnplayable NOTIFY changed)   // list songs that cannot be played
+
+    // ---- Playback ----
+    Q_PROPERTY(bool gapless READ gapless WRITE setGapless NOTIFY changed)
+    Q_PROPERTY(bool monoAudio READ monoAudio WRITE setMonoAudio NOTIFY changed)
+    Q_PROPERTY(bool broadcastStatus READ broadcastStatus WRITE setBroadcastStatus NOTIFY changed)  // tell the system what is playing
 
     // ---- Interface ----
     Q_PROPERTY(double idleSeconds READ idleSeconds WRITE setIdleSeconds NOTIFY changed)  // 0 = never
@@ -64,7 +75,22 @@ public:
     double targetLufs() const { return targetLufs_; }
     void setTargetLufs(double lufs);
     bool beatSync() const { return beatSync_; }
+    bool tempoSync() const { return tempoSync_; }
+    void setTempoSync(bool on);
     void setBeatSync(bool on);
+
+    bool loopingVisuals() const { return loopingVisuals_; }
+    void setLoopingVisuals(bool on);
+    bool allowExplicit() const { return allowExplicit_; }
+    void setAllowExplicit(bool on);
+    bool showUnplayable() const { return showUnplayable_; }
+    void setShowUnplayable(bool on);
+    bool gapless() const { return gapless_; }
+    void setGapless(bool on);
+    bool monoAudio() const { return monoAudio_; }
+    void setMonoAudio(bool on);
+    bool broadcastStatus() const { return broadcastStatus_; }
+    void setBroadcastStatus(bool on);
 
     double idleSeconds() const { return idleSeconds_; }
     void setIdleSeconds(double seconds);
@@ -111,6 +137,13 @@ private:
     bool loudnessMatching_ = true;
     double targetLufs_ = -16.0;
     bool beatSync_ = true;
+    bool tempoSync_ = true;
+    bool loopingVisuals_ = true;
+    bool allowExplicit_ = true;
+    bool showUnplayable_ = false;
+    bool gapless_ = true;
+    bool monoAudio_ = false;
+    bool broadcastStatus_ = true;
     double idleSeconds_ = 20.0;
     QString windowMaterial_ = QStringLiteral("solid");
     QString profileName_;

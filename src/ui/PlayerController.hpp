@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -19,6 +20,9 @@
 
 #include "Lyric/core/AudioEngine.hpp"
 #include "Lyric/core/ContextDeck.hpp"
+#include "Lyric/core/DiscoverPlanner.hpp"
+#include "Lyric/core/ListeningLog.hpp"
+#include "Lyric/core/PlayHistory.hpp"
 #include "Lyric/core/QueueFeeder.hpp"
 #include "Lyric/core/MediaMetadata.hpp"
 #include "Lyric/core/TrackAnalysisCache.hpp"
@@ -61,6 +65,8 @@ class PlayerController : public QObject {
     Q_PROPERTY(int bpm READ bpm NOTIFY analysisChanged)            // 0 = no steady beat found
     Q_PROPERTY(QString keyName READ keyName NOTIFY analysisChanged)  // "F# minor", empty if unknown
     Q_PROPERTY(double energy READ energy NOTIFY analysisChanged)   // 0..10
+    Q_PROPERTY(QString mood READ mood NOTIFY analysisChanged)      // "Energetic", "Chill" ... (empty until the song is analysed)
+    Q_PROPERTY(QString genre READ genre NOTIFY analysisChanged)    // from the tag, or the shelf the song was found in
 
     // ---- Lyrics and queue ----
     Q_PROPERTY(lyric::ui::LyricsModel* lyrics READ lyrics CONSTANT)
@@ -107,6 +113,19 @@ public:
     QString analysisState() const { return analysisState_; }
     int bpm() const { return bpm_; }
     QString keyName() const { return keyName_; }
+    QString mood() const { return mood_; }
+    QString genre() const { return genre_; }
+
+    /// Where what you play is remembered between runs (Discover and the mixes follow it). Loads it now.
+    void setHistoryFile(const QString& path);
+    /// Saves the listening history now (it is also saved a little after each change, and on exit).
+    void flushHistory();
+    const lyric::core::ListeningLog& listening() const { return log_; }
+    lyric::core::TasteSummary taste() const;
+    /// What plays after a list ends (Autoplay): songs that go with the one just heard, when this is set.
+    void setSimilarProvider(std::function<QStringList(const QString&)> provider) { similarProvider_ = std::move(provider); }
+    /// A genre learned from where a song was found (a "Jazz" shelf); used when the song has no genre tag.
+    void setGenreHint(const QString& address, const QString& genre);
     double energy() const { return energy_; }
 
     LyricsModel* lyrics() const { return lyrics_; }
@@ -194,6 +213,14 @@ public slots:
     /// The picture for a streamed song (an image file on disk). If it is the song playing now,
     /// the cover and the colours taken from it update at once.
     void setExternalCover(const QString& address, const QString& imageFile);
+    /// Remembers that a streamed song carries an "E" (explicit) tag.
+    void markExplicit(const QString& address, bool isExplicit);
+    bool allowExplicit() const { return allowExplicit_; }
+    /// True if the song is the one playing or is among the songs already heard in this list.
+    bool wasHeard(const QString& address) const;
+
+    /// When off, explicit songs are skipped as the queue is filled (and a song chosen by hand says why it will not play).
+    void setAllowExplicit(bool allow) { allowExplicit_ = allow; }
 
 signals:
     /// A different track became audible. Used by the library to count plays.
@@ -242,6 +269,7 @@ private:
     std::unique_ptr<lyric::core::ContextDeck> deck_;
     std::unique_ptr<lyric::core::QueueFeeder> feeder_;
     std::function<QStringList()> libraryProvider_;
+    std::function<QStringList(const QString&)> similarProvider_;
     bool shuffle_ = false;
     bool autoplay_ = false;
     QString onlineLowFor_;  // the last song we already asked for more after
@@ -262,6 +290,12 @@ private:
     QColor accent_;
 
     QString analysisState_ = QStringLiteral("none");
+    QString mood_, genre_;
+    lyric::core::ListeningLog log_{4000};
+    std::size_t logIndex_ = static_cast<std::size_t>(-1);
+    QString historyFile_;
+    QTimer saveHistoryTimer_;
+    std::unordered_map<std::string, std::string> genreHints_;
     int bpm_ = 0;
     QString keyName_;
     double energy_ = 0.0;
@@ -276,7 +310,12 @@ private:
 
     // Where "previous" goes. suppressHistoryPush_ stops the track we just
     // came back from being counted as a new step back.
-    std::vector<std::string> history_;
+    lyric::core::PlayHistory history_{500};
+    void pushHistory(const std::string& path);  ///< a song left behind; never the same song twice in a row
+    bool allowExplicit_ = true;
+    std::set<std::string> explicitPaths_;
+    int shownHistory_ = 0;  ///< how many played songs the queue list shows above the playing one
+    std::size_t shownHistoryTotal_ = 0;
     bool suppressHistoryPush_ = false;
 
     std::unordered_map<std::string, Meta> metaCache_;

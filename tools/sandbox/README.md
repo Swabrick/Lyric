@@ -32,6 +32,11 @@ LD_PRELOAD=/tmp/coarse.so /tmp/core/lt --gtest_filter='AudioEngine*'
 ```
 Sanitizers: add `-DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"` to a second build dir.
 
+## Stream helper pool (python + a stub yt_dlp, no network)
+A small standalone Qt program checks `YtWorkerPool` against a stub `yt_dlp` module: warm look-ups, parallel look-ups on two helpers,
+YouTube-side errors, a helper that dies, a stuck look-up, and "no yt_dlp anywhere" falling back. See `tools/sandbox/ytworker/`
+(`cmake -S tools/sandbox/ytworker -B /tmp/wk -G Ninja && cmake --build /tmp/wk && PYTHONPATH=tools/sandbox/ytworker/stub /tmp/wk/wk`).
+
 ## UI harnesses (real QML module + real PlayerController/LibraryController + real engine with a fake sound device)
 ```bash
 cmake -S tools/sandbox/ui -B /tmp/ui_lib_shot -G Ninja -DHARNESS=lib_shot && cmake --build /tmp/ui_lib_shot

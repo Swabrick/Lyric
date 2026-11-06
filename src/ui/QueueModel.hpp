@@ -13,6 +13,8 @@ namespace lyric::ui {
 class QueueModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+    /// Row of the playing song. Rows above it are songs that already played (kept so you can go back to them).
+    Q_PROPERTY(int currentRow READ currentRow NOTIFY itemsReset)
 
 public:
     enum Roles {
@@ -22,6 +24,7 @@ public:
         CoverRole,
         CurrentRole,
         EditableRole,
+        PlayedRole,
     };
 
     struct Item {
@@ -31,6 +34,7 @@ public:
         QUrl cover;
         bool current = false;
         bool editable = false;  ///< waiting in the queue, so it can be removed or moved
+        bool played = false;    ///< already heard: shown above the playing song, a click goes back to it
     };
 
     explicit QueueModel(QObject* parent = nullptr);
@@ -40,15 +44,19 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void setItems(QVector<Item> items);
+    int currentRow() const { return currentRow_; }
 
     /// "3:45", or "1:02:07" for long tracks; empty if the length is unknown.
     static QString formatDuration(double seconds);
 
 signals:
     void countChanged();
+    /// The list was rebuilt (a view should scroll the playing song back into sight).
+    void itemsReset();
 
 private:
     QVector<Item> items_;
+    int currentRow_ = 0;
 };
 
 } // namespace lyric::ui

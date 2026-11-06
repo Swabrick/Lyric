@@ -226,8 +226,11 @@ PageFrame {
             durationText: model.durationText
             cover: model.cover
             liked: model.liked
+            unplayable: model.unplayable === true
+            explicit: model.explicit === true
             current: page.player && page.player.currentPath === model.path
-            onActivated: page.library.playModelRow(songList.model, index)
+            // Chosen from search results: play it and songs like it, not the whole list of results.
+            onActivated: page.query.length > 0 ? page.library.playSimilar(model.path) : page.library.playModelRow(songList.model, index)
         }
     }
 

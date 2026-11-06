@@ -85,6 +85,11 @@ TransitionPlan planTransition(const TrackAnalysis& outgoing, const TrackAnalysis
         if (std::abs(ratio - 1.0) <= options.maxTempoDifference) {
             beatSynced = true;
             plan.tempoMatched = true;
+            // Play the incoming track at the outgoing tempo (a difference under 0.3 % is not worth a change).
+            if (options.tempoSync && std::abs(ratio - 1.0) >= 0.003) {
+                plan.incomingRate = 1.0 / ratio;
+                why << "incoming tempo adjusted " << std::showpos << std::lround((plan.incomingRate - 1.0) * 1000.0) / 10.0 << std::noshowpos << " %. ";
+            }
         } else {
             why << "tempos differ too much for beat sync (" << std::lround(outgoing.bpm) << " vs "
                 << std::lround(incoming.bpm) << " BPM). ";

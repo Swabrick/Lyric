@@ -1,26 +1,28 @@
 import QtQuick
 import Lyric.UI
 
-// Discover: a YouTube-style home. Shelves of music (about 60 %) and of general YouTube (about
-// 40 %), a search box (the one at the top searches YouTube here), albums and playlists you can
-// open, streaming playback, and downloads. Your own files are on Home; this screen is online.
+// Discover: shelves made for you (your top mixes, recents, recommendations, genres, new releases, something
+// new ...) planned from what you listen to, plus what is popular. The search box at the top searches online
+// music; choosing a song there plays it and songs like it. Your own files are on Home; this screen is online.
 PageFrame {
     id: page
+    hasSide: false
 
     property var library
     property var player
     property var youtube
-    // What the search box holds; here it searches YouTube.
+    property var video
+    // What the search box holds; here it searches online music.
     property string query: ""
-    readonly property string searchHint: qsTr("Search YouTube")
+    readonly property string searchHint: qsTr("Search songs, artists, albums...")
 
-    property string mode: "forYou"   // forYou | music | youtube
+    property string mode: "forYou"   // forYou | music
     property bool askedOnce: false
     property string toast: ""
 
     readonly property bool searchActive: query.trim().length > 0
     readonly property bool collectionOpen: youtube ? youtube.collectionOpen : false
-    readonly property var shelves: !youtube ? [] : (mode === "music" ? youtube.musicShelves : (mode === "youtube" ? youtube.youtubeShelves : youtube.forYou))
+    readonly property var shelves: !youtube ? [] : (mode === "music" ? youtube.musicShelves : youtube.forYou)
 
     title: collectionOpen ? "" : qsTr("Discover")
 
@@ -28,16 +30,11 @@ PageFrame {
     onQueryChanged: if (youtube && visible) youtube.search(query)
     onVisibleChanged: {
         if (!youtube) return
-        if (visible) {
-            youtube.search(query)
-            if (!askedOnce) {
-                askedOnce = true
-                if (!youtube.loading) youtube.refresh()
-            }
-        } else {
-            youtube.search("")
-        }
+        if (visible) youtube.search(query)
+        else youtube.search("")
     }
+    // Initial feed load has one owner. Previously both visibility and completion paths
+    // could trigger a refresh during startup, causing the page to rebuild repeatedly.
     Component.onCompleted: if (youtube && visible && !askedOnce) { askedOnce = true; youtube.refresh() }
 
     Binding { target: page.library ? page.library.suggestions : null; property: "filterText"; value: ""; when: page.visible; restoreMode: Binding.RestoreNone }
@@ -69,19 +66,43 @@ PageFrame {
     }
 
     function activate(item) {
-        if (item.playable) youtube.play(item)
-        else youtube.openCollection(item)
+        if (item.mixQuery) youtube.playMix(item)          // a mix card: make the mix and play it
+        else if (item.kind === "video" && item.videoId && video) video.openUrl("https://www.youtube.com/watch?v=" + item.videoId)
+        else if (item.playable) youtube.play(item)         // a song: it plays, and songs like it follow
+        else youtube.openCollection(item)                  // an album, playlist or artist: open it
     }
 
-    header: Row {
-        spacing: 10
+    // "Explore now": play something from the "Discover something new" shelf.
+    function exploreNow() {
+        const list = youtube ? youtube.forYou : []
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].id === "discover-new" && list[i].items.length > 0) {
+                const items = list[i].items
+                activate(items[Math.floor(Math.random() * items.length)])
+                return
+            }
+        }
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].items.length > 0 && list[i].items[0].playable) { activate(list[i].items[0]); return }
+        }
+    }
+
+    header: Item {
         visible: !page.collectionOpen
-        height: page.collectionOpen ? 0 : implicitHeight
-        Chip { text: qsTr("For you"); selected: page.mode === "forYou"; onClicked: page.mode = "forYou" }
-        Chip { text: qsTr("Music"); selected: page.mode === "music"; onClicked: page.mode = "music" }
-        Chip { text: qsTr("YouTube"); selected: page.mode === "youtube"; onClicked: page.mode = "youtube" }
-        Item { width: 18; height: 1 }
-        PillButton { text: qsTr("Refresh"); icon: "refresh"; enabled: page.youtube && !page.youtube.loading; onClicked: page.youtube.refresh() }
+        width: page.width - 40
+        height: page.collectionOpen ? 0 : 40
+        Row {
+            spacing: 10
+            Chip { text: qsTr("Music"); selected: page.mode === "music"; onClicked: page.mode = "music" }
+            Chip { text: qsTr("For you"); selected: page.mode === "forYou"; onClicked: page.mode = "forYou" }
+        }
+        PillButton {
+            anchors.right: parent.right
+            text: qsTr("Refresh")
+            icon: "refresh"
+            enabled: page.youtube && !page.youtube.loading
+            onClicked: page.youtube.refresh()
+        }
     }
 
     // ---- Messages: status, missing yt-dlp, last event ----
@@ -103,7 +124,7 @@ PageFrame {
                 anchors.leftMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 200
-                text: qsTr("yt-dlp is needed to play and download from YouTube.")
+                text: qsTr("yt-dlp is needed to play and download online music.")
                 elide: Text.ElideRight
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily
@@ -148,7 +169,7 @@ PageFrame {
 
         Text {
             id: resultsTitle
-            text: page.youtube && page.youtube.searching ? qsTr("Searching YouTube for \u201c%1\u201d...").arg(page.query) : qsTr("Results for \u201c%1\u201d").arg(page.query)
+            text: page.youtube && page.youtube.searching ? qsTr("Searching for \u201c%1\u201d...").arg(page.query) : qsTr("Results for \u201c%1\u201d").arg(page.query)
             color: Theme.textSecondary
             font.family: Theme.fontFamily
             font.pixelSize: 13
@@ -170,7 +191,10 @@ PageFrame {
                 subtitle: modelData.subtitle
                 duration: modelData.duration
                 playable: modelData.playable
-                onActivated: page.youtube.playList(page.youtube.searchResults, index)
+                explicit: modelData.explicit === true
+                onHinted: if (modelData.videoId) page.youtube.hint(modelData.videoId)
+                // The chosen song plays and a playlist of songs like it is made; the other results are not queued.
+                onActivated: page.activate(modelData)
                 onMenuRequested: (x, y) => page.menuFor(modelData, x, y)
             }
         }
@@ -185,7 +209,7 @@ PageFrame {
         contentHeight: shelfColumn.height + 24
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        onAtYEndChanged: if (atYEnd && page.youtube && page.youtube.canLoadMore && page.mode !== "youtube") page.youtube.loadMore()
+        onAtYEndChanged: if (atYEnd && page.youtube && page.youtube.canLoadMore && page.mode === "music") page.youtube.loadMore()
 
         Column {
             id: shelfColumn
@@ -193,14 +217,45 @@ PageFrame {
             spacing: 22
             topPadding: 4
 
+            // Welcome banner
+            Rectangle {
+                width: parent.width
+                height: 150
+                radius: 20
+                clip: true
+                visible: page.mode === "forYou"
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: Qt.rgba(0.09, 0.11, 0.15, 1) }
+                    GradientStop { position: 0.6; color: Qt.rgba(0.14, 0.12, 0.13, 1) }
+                    GradientStop { position: 1.0; color: Qt.rgba(0.28, 0.18, 0.12, 1) }
+                }
+                border.width: 1
+                border.color: Theme.panelBorder
+                Column {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 30
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+                    Text { text: qsTr("WELCOME TO LYRIC"); color: Theme.textTertiary; font.family: Theme.fontFamily; font.pixelSize: 11; font.letterSpacing: 1.5 }
+                    Text { text: qsTr("Music Without Boundaries"); color: Theme.textPrimary; font.family: Theme.fontFamily; font.pixelSize: 28; font.weight: Font.Medium }
+                    Text { text: qsTr("Discover. Play. Feel."); color: Theme.textSecondary; font.family: Theme.fontFamily; font.pixelSize: 14 }
+                    Item { width: 1; height: 4 }
+                    PillButton { text: qsTr("Explore now"); icon: "play"; primary: true; onClicked: page.exploreNow() }
+                }
+            }
+
             Repeater {
                 model: page.shelves
                 delegate: Column {
                     id: shelf
                     required property var modelData
+                    required property int index
                     width: shelfColumn.width
                     spacing: 10
                     readonly property bool wide: modelData.source === "youtube"
+                    readonly property bool editorial: index % 3 === 0
+                    readonly property bool longListen: modelData.id === "long-listens"
 
                     Text {
                         text: shelf.modelData.title
@@ -209,9 +264,90 @@ PageFrame {
                         font.pixelSize: 16
                         font.weight: Font.Medium
                     }
+                    // Online song shelves get an editorial lead item and compact quick picks,
+                    // rather than presenting every recommendation as an identical tile.
+                    Column {
+                        width: parent.width
+                        spacing: 14
+                        visible: (shelf.wide || shelf.editorial) && shelf.modelData.items.length >= 3
+                        Row {
+                            width: parent.width
+                            height: 218
+                            spacing: 18
+                            MediaCard {
+                                id: featuredCard
+                                width: Math.min(250, parent.width * 0.38)
+                                artHeight: 164
+                                round: 14
+                                title: shelf.modelData.items[0].title
+                                subtitle: shelf.modelData.items[0].subtitle
+                                cover: App.remote(shelf.modelData.items[0].thumb)
+                                onHinted: if (shelf.modelData.items[0].videoId) page.youtube.hint(shelf.modelData.items[0].videoId)
+                                onClicked: page.activate(shelf.modelData.items[0])
+                                onPlayClicked: page.activate(shelf.modelData.items[0])
+                            }
+                            Column {
+                                width: parent.width - featuredCard.width - parent.spacing
+                                spacing: 2
+                                Text {
+                                    text: qsTr("QUICK PICKS")
+                                    color: Theme.textTertiary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 10
+                                    font.letterSpacing: 1.3
+                                    font.weight: Font.DemiBold
+                                }
+                                Repeater {
+                                    model: shelf.modelData.items.slice(1, 4)
+                                    delegate: YtRow {
+                                        required property var modelData
+                                        width: parent.width
+                                        height: 58
+                                        thumb: modelData.thumb
+                                        title: modelData.title
+                                        subtitle: modelData.subtitle
+                                        duration: modelData.duration
+                                        playable: modelData.playable
+                                        onHinted: if (modelData.videoId) page.youtube.hint(modelData.videoId)
+                                        onActivated: page.activate(modelData)
+                                        onMenuRequested: (x, y) => page.menuFor(modelData, x, y)
+                                    }
+                                }
+                            }
+                        }
+                        ListView {
+                            width: parent.width
+                            height: 186
+                            orientation: ListView.Horizontal
+                            spacing: 16
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: shelf.modelData.items.slice(4)
+                            delegate: MediaCard {
+                                id: card
+                                required property var modelData
+                                width: 176
+                                artHeight: 124
+                                title: modelData.title
+                                subtitle: modelData.subtitle
+                                cover: App.remote(modelData.thumb)
+                                onHinted: if (modelData.videoId) page.youtube.hint(modelData.videoId)
+                                onClicked: page.activate(modelData)
+                                onPlayClicked: page.activate(modelData)
+                                TapHandler {
+                                    acceptedButtons: Qt.RightButton
+                                    onTapped: (point) => {
+                                        const p = card.mapToItem(null, point.position.x, point.position.y)
+                                        page.menuFor(card.modelData, p.x, p.y)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     ListView {
                         width: parent.width
-                        height: shelf.wide ? 186 : 214
+                        height: shelf.longListen ? 232 : (shelf.wide ? 186 : 214)
+                        visible: shelf.longListen || !shelf.wide || shelf.modelData.items.length < 3
                         orientation: ListView.Horizontal
                         spacing: 16
                         clip: true
@@ -220,11 +356,12 @@ PageFrame {
                         delegate: MediaCard {
                             id: card
                             required property var modelData
-                            width: shelf.wide ? 220 : 150
-                            artHeight: shelf.wide ? 124 : 150
+                            width: shelf.longListen ? 260 : (shelf.wide ? 220 : 150)
+                            artHeight: shelf.longListen ? 164 : (shelf.wide ? 124 : 150)
                             title: modelData.title
                             subtitle: modelData.subtitle
                             cover: App.remote(modelData.thumb)
+                            onHinted: if (modelData.videoId) page.youtube.hint(modelData.videoId)
                             onClicked: page.activate(modelData)
                             onPlayClicked: page.activate(modelData)
                             TapHandler {
@@ -247,7 +384,7 @@ PageFrame {
                 EmptyState {
                     anchors.centerIn: parent
                     icon: "discover"
-                    title: page.youtube && page.youtube.loading ? qsTr("Loading YouTube...") : qsTr("Nothing to show yet")
+                    title: page.youtube && page.youtube.loading ? qsTr("Loading...") : qsTr("Nothing to show yet")
                     message: page.youtube && page.youtube.loading ? "" : qsTr("Check the internet connection, then press Refresh.")
                 }
             }
@@ -337,6 +474,8 @@ PageFrame {
                 subtitle: modelData.subtitle
                 duration: modelData.duration
                 playable: modelData.playable
+                explicit: modelData.explicit === true
+                onHinted: if (modelData.videoId) page.youtube.hint(modelData.videoId)
                 onActivated: page.youtube.playList(page.youtube.collectionItems, index)
                 onMenuRequested: (x, y) => page.menuFor(modelData, x, y)
             }
@@ -360,78 +499,4 @@ PageFrame {
             else page.youtube.downloadAll(page.pendingDownload, options)
         }
     }
-
-    sidePanels: [
-        SidePanel {
-            id: downloadsPanel
-            width: Theme.sidePanelWidth
-            height: 270
-            title: qsTr("Downloads")
-            actionText: page.youtube && page.youtube.downloads.count > 0 ? qsTr("Clear") : qsTr("Open folder")
-            onActionClicked: page.youtube && page.youtube.downloads.count > 0 ? page.youtube.clearFinishedDownloads() : page.youtube.openDownloadsFolder()
-
-            ListView {
-                id: downloadList
-                anchors.fill: parent
-                clip: true
-                spacing: 4
-                boundsBehavior: Flickable.StopAtBounds
-                model: page.youtube ? page.youtube.downloads : null
-                delegate: DownloadRow {
-                    required property var model
-                    width: downloadList.width
-                    thumb: model.thumb
-                    title: model.title
-                    label: model.label
-                    state: model.state
-                    progress: model.progress
-                    detail: model.detail
-                    onCancelRequested: page.youtube.cancelDownload(model.id)
-                    onRetryRequested: page.youtube.retryDownload(model.id)
-                    onRemoveRequested: page.youtube.removeDownload(model.id)
-                    onShowRequested: page.youtube.showInFolder(model.id)
-                }
-            }
-            EmptyState {
-                visible: downloadList.count === 0
-                anchors.centerIn: parent
-                icon: "download"
-                title: qsTr("No downloads")
-                message: qsTr("Use the ... menu on a song or video, then Download.")
-            }
-        },
-        SidePanel {
-            width: Theme.sidePanelWidth
-            height: page.height - downloadsPanel.height - 12
-            title: qsTr("Suggestions")
-
-            ListView {
-                id: suggestionList
-                anchors.fill: parent
-                interactive: false
-                clip: true
-                spacing: 2
-                model: page.library ? page.library.suggestions : null
-                delegate: CompactTrackRow {
-                    required property int index
-                    required property var model
-                    width: suggestionList.width
-                    visible: index < 4
-                    height: index < 4 ? 48 : 0
-                    cover: model.cover
-                    title: model.title
-                    subtitle: model.artist
-                    trailing: model.durationText
-                    onClicked: page.library.playModelRow(suggestionList.model, index)
-                }
-            }
-            EmptyState {
-                visible: suggestionList.count === 0
-                anchors.centerIn: parent
-                icon: "note"
-                title: qsTr("Nothing yet")
-                message: qsTr("Songs of yours you have not played yet will be suggested here.")
-            }
-        }
-    ]
 }

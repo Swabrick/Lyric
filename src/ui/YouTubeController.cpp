@@ -33,6 +33,14 @@ namespace lyric::ui {
 
 namespace {
 
+/// Adds text to a diagnostic buffer but keeps only the last 16 KB, so a noisy or never-ending program cannot use
+/// up memory (the end of its output is what explains a failure).
+void appendBounded(QString& buffer, const QString& more) {
+    constexpr int kKeep = 16 * 1024;
+    buffer += more;
+    if (buffer.size() > kKeep) buffer.remove(0, buffer.size() - kKeep);
+}
+
 constexpr const char* kBrowserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 constexpr const char* kMusicHost = "https://music.youtube.com";
@@ -95,6 +103,13 @@ FeedItem itemFromVariant(const QVariantMap& m) {
     return i;
 }
 
+QString artistKeyFor(const FeedItem& item) {
+    QString artist = item.subtitle;
+    artist = artist.section(QChar(0x2022), 0, 0).section(QChar(0x00B7), 0, 0).trimmed().toLower();
+    artist.remove(QRegularExpression(QStringLiteral("\\s+(official audio|official video|lyrics?)\\s*$"), QRegularExpression::CaseInsensitiveOption));
+    return artist.simplified();
+}
+
 } // namespace
 
 // ============================================================================ set-up
@@ -113,6 +128,11 @@ YouTubeController::YouTubeController(PlayerController* player, LibraryController
     QDir().mkpath(cacheDir_);
     ytdlp_.setConfiguredPaths(QString::fromStdString(store_.getString("ytdlpPath")), QString::fromStdString(store_.getString("ffmpegPath")));
     ytdlp_.setCookiesBrowser(QString::fromStdString(store_.getString("cookiesBrowser")));
+    // Stream addresses are kept between runs (each is good for hours), and the yt-dlp helpers start loading now,
+    // so the first song of the session does not pay for starting Python and yt-dlp.
+    resolver_->setCacheFile(QDir(cacheDir_).filePath(QStringLiteral("stream_links.json")));
+    helperAllowed_ = qEnvironmentVariableIntValue("LYRIC_NO_YT_HELPER") == 0;
+    refreshHelpers(false);
 
     fallbackMusic_ = {QStringLiteral("Top hits right now|top music hits this week"),
                       QStringLiteral("New releases|new music releases this week official audio"),
@@ -120,11 +140,11 @@ YouTubeController::YouTubeController(PlayerController* player, LibraryController
                       QStringLiteral("Afrobeats|afrobeats new songs"),
                       QStringLiteral("Hip-hop and rap|new hip hop rap songs"),
                       QStringLiteral("Focus|instrumental focus music")};
-    fallbackYoutube_ = {QStringLiteral("Trending on YouTube|trending videos today"), QStringLiteral("Tech and gadgets|latest tech reviews"),
+    fallbackYoutube_ = {QStringLiteral("Trending now|trending videos today"), QStringLiteral("Tech and gadgets|latest tech reviews"),
                         QStringLiteral("Live performances|live concert performance full"), QStringLiteral("Documentaries|documentary full film")};
 
     searchTimer_.setSingleShot(true);
-    searchTimer_.setInterval(450);
+    searchTimer_.setInterval(110);  // short debounce: responsive without firing a request for every keystroke
     connect(&searchTimer_, &QTimer::timeout, this, [this] {
         const int serial = ++searchSerial_;
         if (searchQuery_.trimmed().isEmpty()) {
@@ -135,13 +155,15 @@ YouTubeController::YouTubeController(PlayerController* player, LibraryController
         }
         searching_ = true;
         emit searchChanged();
-        runFlat(QStringLiteral("ytsearch24:") + searchQuery_.trimmed(), 24, QStringLiteral("video"),
-                [this, serial](QList<FeedItem> items, QString error) {
+        searchOnline(searchQuery_.trimmed(), 24,
+                [this, serial](QList<FeedItem> items) {
                     if (serial != searchSerial_) return;  // a newer search replaced this one
                     searchResults_.clear();
-                    for (const FeedItem& i : items) searchResults_ << i.toVariant();
+                    for (const FeedItem& i : items) {
+                        if (!player_ || player_->allowExplicit() || !i.explicitContent) searchResults_ << i.toVariant();
+                    }
                     searching_ = false;
-                    if (!error.isEmpty()) emit message(error);
+                    if (items.isEmpty()) emit message(tr("Nothing found."));
                     emit searchChanged();
                 });
     });
@@ -165,6 +187,7 @@ YouTubeController::YouTubeController(PlayerController* player, LibraryController
 
     // Timing lines from the resolver (any thread) go to the stream log.
     prefetchPool_.setMaxThreadCount(2);
+    flatPool_.setMaxThreadCount(3);
     resolver_->setLogger([self = QPointer<YouTubeController>(this)](const QString& line) {
         if (!self) return;
         QMetaObject::invokeMethod(self.data(), [self, line] { if (self) self->appendLog(line); }, Qt::QueuedConnection);
@@ -216,6 +239,7 @@ void YouTubeController::setExtractorPath(const QString& path) {
     store_.setString("ytdlpPath", path.trimmed().toStdString());
     store_.save();
     ytdlp_.setConfiguredPaths(QString::fromStdString(store_.getString("ytdlpPath")), QString::fromStdString(store_.getString("ffmpegPath")));
+    refreshHelpers(true);
     queryVersion();
     emit toolsChanged();
 }
@@ -231,6 +255,7 @@ void YouTubeController::setCookiesBrowser(const QString& browser) {
     store_.setString("cookiesBrowser", browser.trimmed().toStdString());
     store_.save();
     ytdlp_.setCookiesBrowser(browser);
+    refreshHelpers(true);  // the helpers take the browser login when they start
     emit toolsChanged();
 }
 
@@ -247,7 +272,7 @@ QNetworkReply* YouTubeController::post(const QString& host, const QByteArray& bo
     request.setRawHeader("X-Goog-Api-Format-Version", "1");
     request.setRawHeader("X-YouTube-Client-Name", clientName == QLatin1String(YtFeed::kMusicClientName) ? "67" : "1");
     request.setRawHeader("X-YouTube-Client-Version", clientVersion.toUtf8());
-    request.setTransferTimeout(15000);
+    request.setTransferTimeout(9000);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     return network_.post(request, body);
 }
@@ -267,6 +292,7 @@ void YouTubeController::refresh() {
     emit loadingChanged();
     startFeedRequest(true);
     startFeedRequest(false);
+    buildDiscover();  // a new plan every time: other genres, other artists, other words
 }
 
 void YouTubeController::startFeedRequest(bool music) {
@@ -353,25 +379,41 @@ QVariantList YouTubeController::sectionsToVariant(const QList<FeedSection>& sect
 }
 
 void YouTubeController::rebuildFeed() {
-    musicShelves_ = sectionsToVariant(musicSections_);
+    // Music is the listener-focused destination: taste-planned mixes and music-only home shelves.
+    musicShelves_ = discoverShelves_;
+    const QVariantList homeMusic = sectionsToVariant(musicSections_);
+    for (const QVariant& shelf : homeMusic) musicShelves_ << shelf;
     youtubeShelves_ = sectionsToVariant(youtubeSections_);
-    const int percent = std::clamp(store_.getInt("musicPercent", 60), 0, 100);
-    forYou_ = lyric::core::weaveByRatio(musicShelves_, youtubeShelves_, percent);
+
+    // For You is deliberately broader: weave roughly 60% music and 40% general YouTube.
+    // Interleave so non-music discovery is visible without scrolling past every music shelf.
+    forYou_.clear();
+    const int youtubeCount = youtubeShelves_.size();
+    // When both sources exist, choose enough music shelves to keep the visible feed near 60/40.
+    // The complete music catalogue remains available in the Music tab.
+    const int musicCount = static_cast<int>(musicShelves_.size());
+    const int musicLimit = youtubeCount > 0 ? std::min(musicCount, (youtubeCount * 3 + 1) / 2) : musicCount;
+    int mi = 0, yi = 0;
+    while (mi < musicLimit || yi < youtubeCount) {
+        for (int n = 0; n < 3 && mi < musicLimit; ++n) forYou_ << musicShelves_[mi++];
+        for (int n = 0; n < 2 && yi < youtubeCount; ++n) forYou_ << youtubeShelves_[yi++];
+    }
     emit feedChanged();
 }
 
 void YouTubeController::finishAll() {
-    const bool gotSomething = !musicSections_.isEmpty() || !youtubeSections_.isEmpty();
+    const bool gotSomething = !musicSections_.isEmpty() || !youtubeSections_.isEmpty() || !discoverShelves_.isEmpty();
     if (gotSomething) {
         fromCache_ = false;
         rebuildFeed();
         saveCachedFeed();
         setStatus(QString(), true);
+        prewarmFeed();
     } else if (!forYou_.isEmpty()) {
         fromCache_ = true;  // keep showing the saved feed
-        setStatus(online_ ? tr("YouTube did not give a feed. Showing the last one saved.") : tr("You are offline. Showing the last feed saved."), online_);
+        setStatus(online_ ? tr("The music service did not give a feed. Showing the last one saved.") : tr("You are offline. Showing the last feed saved."), online_);
     } else {
-        setStatus(online_ ? tr("Could not load YouTube. Check yt-dlp in Settings.") : tr("You are offline."), online_);
+        setStatus(online_ ? tr("Could not load online music. Check yt-dlp in Settings.") : tr("You are offline."), online_);
     }
     emit loadingChanged();
     emit feedChanged();
@@ -469,6 +511,40 @@ void YouTubeController::pumpFlatQueue() {
             task.done({}, tr("yt-dlp was not found. Install it from Settings."));
             continue;
         }
+        // First choice: the helpers that keep yt-dlp loaded (no start-up cost per search or list).
+        YtWorkerPool* pool = resolver_->workers();
+        if (!task.noHelper && pool && helperAllowed_ && pool->state() != YtWorkerPool::State::Unavailable) {
+            ++flatRunning_;
+            QPointer<YouTubeController> self(this);
+            flatPool_.start([self, pool, task] {
+                QString err;
+                bool failed = false;
+                const auto info = pool->flat(task.target, task.count, 45000, &err, &failed);
+                if (!self) return;
+                QMetaObject::invokeMethod(self.data(), [self, task, info, err, failed] {
+                    if (!self) return;
+                    --self->flatRunning_;
+                    if (!info && failed) {  // the helper could not be used: yt-dlp itself, as before
+                        FlatTask retry = task;
+                        retry.noHelper = true;
+                        self->flatQueue_.prepend(retry);
+                        self->pumpFlatQueue();
+                        return;
+                    }
+                    QList<FeedItem> items;
+                    QString error;
+                    if (!info) {
+                        error = YtDlp::friendlyError(err, tr("The online service did not answer."));
+                    } else {
+                        items = YtFeed::parseFlatList(*info, task.kind);
+                        if (items.isEmpty()) error = tr("Nothing found.");
+                    }
+                    task.done(items, error);
+                    self->pumpFlatQueue();
+                }, Qt::QueuedConnection);
+            });
+            continue;
+        }
         ++flatRunning_;
         QProcess* process = ytdlp_.makeProcess({QStringLiteral("--flat-playlist"), QStringLiteral("--yes-playlist"), QStringLiteral("--playlist-end"),
                                                 QString::number(task.count), QStringLiteral("-J"), task.target},
@@ -485,7 +561,7 @@ void YouTubeController::pumpFlatQueue() {
             QList<FeedItem> items;
             QString error;
             if (status != QProcess::NormalExit || exitCode != 0) {
-                error = YtDlp::friendlyError(err, tr("YouTube did not answer."));
+                error = YtDlp::friendlyError(err, tr("The online service did not answer."));
             } else {
                 const QJsonDocument doc = QJsonDocument::fromJson(out);
                 items = YtFeed::parseFlatList(doc.object(), task.kind);
@@ -516,6 +592,20 @@ void YouTubeController::search(const QString& query) {
         emit searchChanged();
         return;
     }
+    // A recent result is shown immediately instead of waiting for the debounce timer.
+    // The normal request path still refreshes expired entries in the background on the next query.
+    const QString cacheKey = query.trimmed().toLower();
+    const auto cached = searchCache_.constFind(cacheKey);
+    if (cached != searchCache_.constEnd() && QDateTime::currentSecsSinceEpoch() - cached->first < 15 * 60) {
+        searchTimer_.stop();
+        searchResults_.clear();
+        for (const FeedItem& item : cached->second) {
+            if (!player_ || player_->allowExplicit() || !item.explicitContent) searchResults_ << item.toVariant();
+        }
+        searching_ = false;
+        emit searchChanged();
+        return;
+    }
     searching_ = true;
     emit searchChanged();
     searchTimer_.start();
@@ -538,6 +628,10 @@ QVariantMap YouTubeController::describe(const QVariantMap& item) {
     player_->describeExternalTrack(address, item.value(QStringLiteral("title")).toString(), item.value(QStringLiteral("subtitle")).toString(),
                                    collectionOpen_ ? collectionTitle_ : QString(), parseDuration(item.value(QStringLiteral("duration")).toString()));
     thumbFor_[address] = item.value(QStringLiteral("thumb")).toString();
+    player_->markExplicit(address, item.value(QStringLiteral("explicit")).toBool());
+    if (!item.value(QStringLiteral("genre")).toString().isEmpty()) {
+        player_->setGenreHint(address, item.value(QStringLiteral("genre")).toString());
+    }
     out[QStringLiteral("address")] = address;
     return out;
 }
@@ -590,29 +684,55 @@ void YouTubeController::playList(const QVariantList& items, int startAt) {
         return;
     }
     QStringList addresses;
+    sessionQuery_.clear();
+    QSet<QString> listed;  // the same song twice in one list would show (and play) twice
     int firstIndex = 0;
+    int skippedExplicit = 0;
     for (int i = 0; i < items.size(); ++i) {
         const QVariantMap item = items[i].toMap();
         if (item.value(QStringLiteral("videoId")).toString().isEmpty()) continue;
+        if (listed.contains(item.value(QStringLiteral("videoId")).toString())) {
+            continue;  // a repeat is not in the list, so it does not move the chosen song's place either
+        }
+        listed.insert(item.value(QStringLiteral("videoId")).toString());
+        if (!player_->allowExplicit() && item.value(QStringLiteral("explicit")).toBool()) {
+            ++skippedExplicit;  // explicit songs are turned off in Settings
+            continue;
+        }
         if (i < startAt) ++firstIndex;
         const QVariantMap described = describe(item);
         addresses << described.value(QStringLiteral("address")).toString();
         sessionQuery_[item.value(QStringLiteral("videoId")).toString()] = item.value(QStringLiteral("subtitle")).toString() + QLatin1Char(' ') + item.value(QStringLiteral("title")).toString();
     }
     if (addresses.isEmpty()) {
-        emit message(tr("Nothing here can be played."));
+        emit message(skippedExplicit > 0 ? tr("Explicit songs are turned off (Settings, Content & Visuals).") : tr("Nothing here can be played."));
         return;
+    }
+    if (skippedExplicit > 0) {
+        emit message(tr("Skipped %n explicit song(s).", "", skippedExplicit));
     }
     const QStringList ordered = addresses.mid(std::min<int>(firstIndex, static_cast<int>(addresses.size()) - 1));
     // A new online list: it is its own thing (never mixed with the library) and starts afresh.
     sessionIds_.clear();
     sessionSeen_.clear();
     radioBusy_ = false;
-    radioFallbackTried_ = false;
+    radioFallbackAttempted_.clear();
+    sessionArtistCounts_.clear();
+    sessionArtist_.clear();
     for (const QString& a : ordered) {
         const QString id = YtResolver::idFromUri(a);
         sessionIds_ << id;
         sessionSeen_.insert(id);
+    }
+    for (const QVariant& value : items) {
+        const FeedItem item = itemFromVariant(value.toMap());
+        const QString videoId = item.videoId;
+        if (videoId.isEmpty() || !sessionSeen_.contains(videoId) || sessionArtist_.contains(videoId)) continue;
+        const QString artist = artistKeyFor(item);
+        if (!artist.isEmpty()) {
+            ++sessionArtistCounts_[artist];
+            sessionArtist_[videoId] = artist;
+        }
     }
     emit message(resolver_->isReady(YtResolver::idFromUri(ordered.first())) ? tr("Starting...") : tr("Finding the stream..."));
     player_->playOnline(ordered);
@@ -628,12 +748,62 @@ QStringList YouTubeController::sessionIdsAfter(const QString& videoId, int count
 
 void YouTubeController::prefetch(const QStringList& videoIds) {
     for (const QString& id : videoIds) {
-        if (id.isEmpty() || resolver_->isReady(id)) continue;
-        prefetchPool_.start([resolver = resolver_, id] {
-            QString ignored;
-            resolver->resolve(id, &ignored);
-        });
+        if (id.isEmpty() || resolver_->isWarm(id)) continue;
+        // Look it up, connect, and load the first piece, so it starts the moment it is wanted.
+        prefetchPool_.start([resolver = resolver_, id] { resolver->warm(id); });
     }
+}
+
+void YouTubeController::refreshHelpers(bool restart) {
+    // The helpers need a yt-dlp that is installed; after an install, an update or a change of paths they start again.
+    const bool wanted = helperAllowed_ && ytdlp_.available();
+    resolver_->setWorkersEnabled(wanted);
+    if (!wanted) return;
+    if (restart) resolver_->restartWorkers(); else resolver_->startWorkers();
+    if (!helperWatched_) {
+        if (auto* pool = resolver_->workers()) {
+            helperWatched_ = true;
+            connect(pool, &YtWorkerPool::stateChanged, this, &YouTubeController::toolsChanged);
+        }
+    }
+}
+
+QString YouTubeController::helperStatus() const {
+    const auto* pool = resolver_->workers();
+    if (!pool) return tr("Not started. Songs are looked up by running yt-dlp each time, which takes several seconds.");
+    switch (pool->state()) {
+        case YtWorkerPool::State::Ready: return tr("yt-dlp stays loaded between songs, so a look-up takes about a second. %1").arg(pool->detail());
+        case YtWorkerPool::State::Unavailable: return tr("Not in use: %1 Songs are looked up the slow way.").arg(pool->detail());
+        default: return tr("Starting...");
+    }
+}
+
+bool YouTubeController::helperReady() const {
+    const auto* pool = resolver_->workers();
+    return pool && pool->state() == YtWorkerPool::State::Ready;
+}
+
+void YouTubeController::hint(const QString& videoId) {
+    // The pointer rests on a card: a click is likely, so get that song ready now.
+    if (videoId.isEmpty() || !ytdlp_.available() || !online_) return;
+    if (hinted_.contains(videoId)) return;
+    hinted_.insert(videoId);
+    if (hinted_.size() > 200) hinted_.clear();
+    prefetch({videoId});
+}
+
+void YouTubeController::prewarmFeed() {
+    // The first songs of the feed are the likeliest first click: look them up while the page is still being looked at.
+    QStringList ids;
+    for (const QVariant& shelf : musicShelves_) {
+        for (const QVariant& item : shelf.toMap().value(QStringLiteral("items")).toList()) {
+            const QString id = item.toMap().value(QStringLiteral("videoId")).toString();
+            if (!id.isEmpty()) ids << id;
+            if (ids.size() >= 2) break;
+        }
+        if (ids.size() >= 2) break;
+    }
+    prefetch(ids);
 }
 
 void YouTubeController::appendLog(const QString& line) {
@@ -650,7 +820,7 @@ void YouTubeController::setOnlineAutoplay(bool on) {
 
 // "More like this": when the online list is about to end, YouTube Music's radio for the last song
 // is added (the same as pressing "Start radio"), so online listening goes on without ever
-// switching to your own library. Falls back to a search for the same artist.
+// switching to your own library. A diverse fallback search is used if the radio endpoint is empty.
 void YouTubeController::extendRadio(const QString& lastAddress) {
     if (!onlineAutoplay() || radioBusy_) return;
     const QString id = YtResolver::idFromUri(lastAddress);
@@ -660,11 +830,18 @@ void YouTubeController::extendRadio(const QString& lastAddress) {
         QStringList addresses;
         for (const FeedItem& item : items) {
             if (item.videoId.isEmpty() || sessionSeen_.contains(item.videoId) || addresses.size() >= 25) continue;
+            if (player_->wasHeard(YtResolver::uriFor(item.videoId))) continue;  // already played in this list
+            const QString artist = artistKeyFor(item);
+            // Keep the whole generated radio session varied, not just each individual batch.
+            // Two tracks per performer preserves a little continuity without becoming an album.
+            if (!artist.isEmpty() && sessionArtistCounts_.value(artist) >= 2) continue;
+            if (!artist.isEmpty()) ++sessionArtistCounts_[artist];
             const QVariantMap described = describe(item.toVariant());
             addresses << described.value(QStringLiteral("address")).toString();
             sessionSeen_.insert(item.videoId);
             sessionIds_ << item.videoId;
             sessionQuery_[item.videoId] = item.subtitle + QLatin1Char(' ') + item.title;
+            if (!artist.isEmpty()) sessionArtist_[item.videoId] = artist;
         }
         return addresses;
     };
@@ -677,18 +854,32 @@ void YouTubeController::extendRadio(const QString& lastAddress) {
                     prefetch(sessionIdsAfter(id, 1));
                     return;
                 }
-                // The radio gave nothing new: search for more by the same artist, once.
+                // If the radio endpoint is empty, search around the SONG rather than repeating
+                // the artist catalogue. Two complementary queries give the merge room to find
+                // related performers while the per-artist cap above keeps the queue varied.
                 const QString seed = sessionQuery_.value(id).trimmed();
-                if (radioFallbackTried_ || seed.isEmpty()) {
+                const QString artistSeed = sessionArtist_.value(id).trimmed();
+                if (radioFallbackAttempted_.contains(id) || seed.isEmpty()) {
                     radioBusy_ = false;
                     emit message(tr("Could not find more songs like this one."));
                     return;
                 }
-                radioFallbackTried_ = true;
-                runFlat(QStringLiteral("ytsearch20:") + seed, 20, QStringLiteral("song"), [this, adopt](QList<FeedItem> more, QString) {
-                    radioBusy_ = false;
-                    const QStringList added = adopt(more);
-                    if (!added.isEmpty()) player_->appendOnline(added);
+                radioFallbackAttempted_.insert(id);
+                runFlat(QStringLiteral("ytsearch30:") + seed + QStringLiteral(" similar songs"), 30, QStringLiteral("song"),
+                        [this, id, seed, artistSeed, adopt](QList<FeedItem> related, QString) {
+                    const QString artistQuery = artistSeed.isEmpty() ? seed : artistSeed;
+                    runFlat(QStringLiteral("ytsearch20:") + QStringLiteral("popular songs by artists similar to ") + artistQuery, 20, QStringLiteral("song"),
+                            [this, related = std::move(related), adopt](QList<FeedItem> more, QString) mutable {
+                        related.append(more);
+                        radioBusy_ = false;
+                        const QStringList added = adopt(std::move(related));
+                        if (!added.isEmpty()) {
+                            player_->appendOnline(added);
+                            prefetch(sessionIds_.mid(std::max<qsizetype>(0, sessionIds_.size() - added.size()), 2));
+                        } else {
+                            emit message(tr("Could not find more songs like this one."));
+                        }
+                    });
                 });
             });
 }
@@ -897,7 +1088,7 @@ void YouTubeController::startJob(Job& job) {
     job.process = ytdlp_.makeProcess(buildDownloadArgs(job.videoId, job.request, dir, ytdlp_.ffmpeg()), this);
     connect(job.process, &QProcess::readyReadStandardOutput, this, [this, id] { onJobOutput(id); });
     connect(job.process, &QProcess::readyReadStandardError, this, [this, id] {
-        if (Job* j = findJob(id); j && j->process) j->stderrText += QString::fromUtf8(j->process->readAllStandardError());
+        if (Job* j = findJob(id); j && j->process) appendBounded(j->stderrText, QString::fromUtf8(j->process->readAllStandardError()));
     });
     connect(job.process, &QProcess::finished, this, [this, id](int code, QProcess::ExitStatus st) { onJobFinished(id, code, st); });
     connect(job.process, &QProcess::errorOccurred, this, [this, id](QProcess::ProcessError e) {
@@ -955,7 +1146,7 @@ void YouTubeController::onJobFinished(int id, int exitCode, QProcess::ExitStatus
     Job* job = findJob(id);
     if (!job) return;
     if (job->process) {
-        job->stderrText += QString::fromUtf8(job->process->readAllStandardError());
+        appendBounded(job->stderrText, QString::fromUtf8(job->process->readAllStandardError()));
         const QString rest = QString::fromUtf8(job->process->readAllStandardOutput());
         for (const QString& l : rest.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
             if (l.startsWith(QLatin1String("LYRICFILE "))) job->path = QDir::toNativeSeparators(l.mid(10).trimmed());
@@ -1141,6 +1332,7 @@ void YouTubeController::startToolDownload(const QString& url, const QString& des
         }
         QFile::setPermissions(destination, QFile::permissions(destination) | QFileDevice::ExeOwner | QFileDevice::ExeUser | QFileDevice::ExeGroup);
         toolStatus_ = tr("yt-dlp is installed.");
+        refreshHelpers(true);
         queryVersion();
         emit toolsChanged();
     });
@@ -1172,8 +1364,12 @@ void YouTubeController::diagnose() {
             std::string error;
             const auto bytes = lyric::core::HttpInputStream::fetchAll("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg", 4 * 1024 * 1024, 10, &error);
             const QImage image = QImage::fromData(QByteArray(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size())));
-            if (image.isNull()) bad(QStringLiteral("a YouTube picture could not be loaded (%1)").arg(bytes.empty() ? QString::fromStdString(error) : QStringLiteral("it downloaded but Qt cannot read it")));
-            else ok(QStringLiteral("a YouTube picture loaded (%1x%2 in %3 s)").arg(image.width()).arg(image.height()).arg(t.elapsed() / 1000.0, 0, 'f', 1));
+            if (image.isNull()) bad(QStringLiteral("a picture could not be loaded (%1)").arg(bytes.empty() ? QString::fromStdString(error) : QStringLiteral("it downloaded but Qt cannot read it")));
+            else ok(QStringLiteral("a picture loaded (%1x%2 in %3 s)").arg(image.width()).arg(image.height()).arg(t.elapsed() / 1000.0, 0, 'f', 1));
+        }
+        if (auto* helper = resolver->workers()) {
+            helper->state() == YtWorkerPool::State::Ready ? ok(QStringLiteral("the yt-dlp helper is running (%1)").arg(helper->detail()))
+                                                          : bad(QStringLiteral("the yt-dlp helper is not in use (%1): songs are looked up the slow way").arg(helper->detail().isEmpty() ? QStringLiteral("still starting") : helper->detail()));
         }
         // Looking up a song, then connecting to it.
         if (haveYtdlp) {
@@ -1187,6 +1383,13 @@ void YouTubeController::diagnose() {
                 bad(QStringLiteral("looking up a song failed: %1").arg(error));
             } else {
                 ok(QStringLiteral("looked up a song in %1 s (%2, %3 kbps)").arg(t.elapsed() / 1000.0, 0, 'f', 1).arg(stream->codec).arg(static_cast<int>(stream->bitrateKbps)));
+                // The same again: with the helper loaded this is the time every later song takes.
+                resolver->forget(testId);
+                QElapsedTimer again;
+                again.start();
+                QString againError;
+                if (resolver->resolve(testId, &againError)) ok(QStringLiteral("looked the song up again in %1 s (what the next songs cost)").arg(again.elapsed() / 1000.0, 0, 'f', 1));
+                else bad(QStringLiteral("the second look-up failed: %1").arg(againError));
                 lyric::core::HttpInputStream::Options o;
                 o.url = stream->url.toStdString();
                 o.userAgent = stream->userAgent.toStdString();
@@ -1244,6 +1447,7 @@ void YouTubeController::updateExtractor() {
         toolBusy_ = false;
         const QString last = (out.isEmpty() ? err : out).split(QLatin1Char('\n')).last().trimmed();
         toolStatus_ = code == 0 ? (last.isEmpty() ? tr("yt-dlp is up to date.") : last) : tr("Could not update: %1").arg(last.isEmpty() ? tr("see the program that installed it") : last);
+        if (code == 0) refreshHelpers(true);  // the helpers still run the old yt-dlp until they restart
         queryVersion();
         emit toolsChanged();
     });

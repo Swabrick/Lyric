@@ -107,6 +107,7 @@ int main(int argc, char* argv[]) {
     QDir().mkpath(dataDir);
     // Shuffle decks live beside the library so "no repeats" survives restarts and crashes.
     player.setShuffleStore(QDir(dataDir).filePath(QStringLiteral("shuffle.sqlite3")));
+    player.setHistoryFile(QDir(dataDir).filePath(QStringLiteral("listening.log")));
     lyric::ui::LibraryController library(&player, QDir(dataDir).filePath(QStringLiteral("library.sqlite3")));
 
     // Created after the library: its constructor registers the library paths used by autoplay.
@@ -129,6 +130,10 @@ int main(int argc, char* argv[]) {
 
     // Module 6: media keys / MPRIS (reports which one is active in Settings).
     lyric::ui::OsMediaIntegration media(&player, &video, nullptr);
+    media.setBroadcast(settings.broadcastStatus());
+    library.setShowUnplayable(settings.showUnplayable());
+    QObject::connect(&settings, &lyric::ui::SettingsController::changed, &library, [&] { library.setShowUnplayable(settings.showUnplayable()); });
+    QObject::connect(&settings, &lyric::ui::SettingsController::changed, &media, [&] { media.setBroadcast(settings.broadcastStatus()); });
 
     // Window material (Mica / Acrylic where Windows 11 has them; solid otherwise).
     lyric::ui::GlassController glass;

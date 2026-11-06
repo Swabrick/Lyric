@@ -116,12 +116,29 @@ void OsMediaIntegration::refresh() {
     if (state.hasTrack && state.trackId.rfind("video:", 0) != 0) {
         state.artFile = const_cast<OsMediaIntegration*>(this)->artFileFor(player_->currentPath());
     }
+    if (!broadcast_ && state.hasTrack) {
+        // Keep the transport (play/pause/next) alive, but say nothing about the song.
+        state.title = "Lyric";
+        state.artist.clear();
+        state.album.clear();
+        state.artFile.clear();
+        state.trackId = "lyric:hidden";
+    }
     if (pushedOnce_ && state.sameAs(last_)) {
         return;
     }
     last_ = state;
     pushedOnce_ = true;
     backend_->update(state);
+}
+
+void OsMediaIntegration::setBroadcast(bool on) {
+    if (on == broadcast_) {
+        return;
+    }
+    broadcast_ = on;
+    pushedOnce_ = false;  // tell the system again, with or without the details
+    refresh();
 }
 
 void OsMediaIntegration::onCommand(int kind, qint64 microseconds, double value) {

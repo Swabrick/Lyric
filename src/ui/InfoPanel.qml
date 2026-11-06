@@ -1,6 +1,6 @@
 import QtQuick
 
-// "Now Playing" card in the right-hand column: tempo, key and energy of the track.
+// "Now Playing" card in the right-hand column: tempo, key, energy, mood and genre of the track.
 Panel {
     id: root
 
@@ -9,7 +9,7 @@ Panel {
     readonly property bool pending: player ? player.analysisState === "pending" : false
 
     fill: Theme.sidePanelBg
-    implicitHeight: 150
+    implicitHeight: 206
 
     Row {
         x: 16
@@ -84,5 +84,17 @@ Panel {
         label: qsTr("Energy")
         showWave: root.ready
         value: root.ready ? Math.round(root.player.energy) + "/10" : (root.pending ? "\u2026" : "\u2014")
+    }
+    StatRow {
+        y: 153 - height / 2
+        icon: "waveform"
+        label: qsTr("Mood")
+        value: root.ready && root.player.mood.length > 0 ? root.player.mood : (root.pending ? "\u2026" : "\u2014")
+    }
+    StatRow {
+        y: 181 - height / 2
+        icon: "note"
+        label: qsTr("Genre")
+        value: root.player && root.player.genre.length > 0 ? root.player.genre : "\u2014"
     }
 }

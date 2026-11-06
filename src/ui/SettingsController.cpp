@@ -89,6 +89,13 @@ void SettingsController::loadAll() {
     loudnessMatching_ = store_.getBool("loudness.enabled", true);
     targetLufs_ = std::clamp(store_.getDouble("loudness.target", -16.0), -30.0, -8.0);
     beatSync_ = store_.getBool("transition.beatsync", true);
+    tempoSync_ = store_.getBool("transition.temposync", true);
+    loopingVisuals_ = store_.getBool("content.loopingVisuals", true);
+    allowExplicit_ = store_.getBool("content.allowExplicit", true);
+    showUnplayable_ = store_.getBool("content.showUnplayable", false);
+    gapless_ = store_.getBool("playback.gapless", true);
+    monoAudio_ = store_.getBool("playback.mono", false);
+    broadcastStatus_ = store_.getBool("playback.broadcastStatus", true);
     idleSeconds_ = std::clamp(store_.getDouble("ui.idleSeconds", 20.0), 0.0, 600.0);
     windowMaterial_ = fromUtf8(store_.getString("ui.windowMaterial", "solid"));
     profileName_ = fromUtf8(store_.getString("profile.name", ""));
@@ -102,6 +109,9 @@ void SettingsController::applyAll() {
     }
     applyEq();
     applyTransitions();
+    player_->engine().setGaplessEnabled(gapless_);
+    player_->engine().setMonoOutput(monoAudio_);
+    player_->setAllowExplicit(allowExplicit_);
     player_->engine().setBs2bEnabled(crossfeed_ != QLatin1String("off"));
     using Preset = lyric::core::BS2B::Preset;
     player_->engine().setBs2bPreset(crossfeed_ == QLatin1String("weak") ? Preset::Weak
@@ -134,6 +144,7 @@ void SettingsController::applyTransitions() {
     options.matchLoudness = loudnessMatching_;
     options.targetLoudnessLufs = targetLufs_;
     options.beatSync = beatSync_;
+    options.tempoSync = tempoSync_;
     engine.setTransitionOptions(options);
 }
 
@@ -293,6 +304,17 @@ void SettingsController::setTargetLufs(double lufs) {
     emit changed();
 }
 
+void SettingsController::setTempoSync(bool on) {
+    if (on == tempoSync_) {
+        return;
+    }
+    tempoSync_ = on;
+    store_.setBool("transition.temposync", on);
+    applyTransitions();
+    scheduleSave();
+    emit changed();
+}
+
 void SettingsController::setBeatSync(bool on) {
     if (on == beatSync_) {
         return;
@@ -303,6 +325,29 @@ void SettingsController::setBeatSync(bool on) {
     scheduleSave();
     emit changed();
 }
+
+// ---------------------------------------------------------------- content and playback
+
+#define LYRIC_BOOL_SETTING(Name, member, key, apply)    \
+    void SettingsController::set##Name(bool on) {        \
+        if (on == member) {                              \
+            return;                                      \
+        }                                                \
+        member = on;                                     \
+        store_.setBool(key, on);                         \
+        apply;                                           \
+        scheduleSave();                                  \
+        emit changed();                                  \
+    }
+
+LYRIC_BOOL_SETTING(LoopingVisuals, loopingVisuals_, "content.loopingVisuals", (void)0)
+LYRIC_BOOL_SETTING(AllowExplicit, allowExplicit_, "content.allowExplicit", if (player_) player_->setAllowExplicit(on))
+LYRIC_BOOL_SETTING(ShowUnplayable, showUnplayable_, "content.showUnplayable", (void)0)
+LYRIC_BOOL_SETTING(Gapless, gapless_, "playback.gapless", if (player_) player_->engine().setGaplessEnabled(on))
+LYRIC_BOOL_SETTING(MonoAudio, monoAudio_, "playback.mono", if (player_) player_->engine().setMonoOutput(on))
+LYRIC_BOOL_SETTING(BroadcastStatus, broadcastStatus_, "playback.broadcastStatus", (void)0)
+
+#undef LYRIC_BOOL_SETTING
 
 // ---------------------------------------------------------------- interface
 

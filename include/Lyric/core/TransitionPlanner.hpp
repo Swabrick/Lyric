@@ -27,6 +27,9 @@ struct TransitionOptions {
     double maxCrossfadeSeconds = 12.0;
 
     bool beatSync = true;
+    /// Also change the incoming song's speed a little (never more than maxTempoDifference) so its beats stay
+    /// on the outgoing song's beats for the whole fade. Needs beatSync.
+    bool tempoSync = true;
     /// Beat sync needs the two tempos within this fraction of each other
     /// (after allowing for half/double-time).
     double maxTempoDifference = 0.06;
@@ -63,6 +66,10 @@ struct TransitionPlan {
     double incomingGainDb = 0.0;
 
     bool tempoMatched = false;
+
+    /// Speed to play the incoming track at during the fade (1.0 = its own speed): 0.95 plays it 5 % slower
+    /// so that its tempo equals the outgoing track's. The engine glides back to 1.0 after the fade.
+    double incomingRate = 1.0;
 
     /// Set only when both keys were known confidently enough to compare.
     std::optional<bool> keysCompatible;

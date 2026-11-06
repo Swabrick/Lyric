@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QSet>
 
 namespace lyric::ui {
 
@@ -98,6 +99,7 @@ QVariantMap FeedItem::toVariant() const {
     m[QStringLiteral("subtitle")] = subtitle;
     m[QStringLiteral("thumb")] = thumb;
     m[QStringLiteral("duration")] = duration;
+    m[QStringLiteral("explicit")] = explicitContent;
     m[QStringLiteral("playable")] = playable();
     return m;
 }
@@ -144,6 +146,15 @@ QByteArray YtFeed::musicHomeRequest(const QString& language, const QString& coun
     return QJsonDocument(body).toJson(QJsonDocument::Compact);
 }
 
+QByteArray YtFeed::musicSearchRequest(const QString& query, const QString& language, const QString& country) {
+    QJsonObject client{{"clientName", QString::fromLatin1(kMusicClientName)},
+                       {"clientVersion", QString::fromLatin1(kMusicClientVersion)},
+                       {"hl", language},
+                       {"gl", country}};
+    QJsonObject body{{"context", QJsonObject{{"client", client}}}, {"query", query}};
+    return QJsonDocument(body).toJson(QJsonDocument::Compact);
+}
+
 QByteArray YtFeed::youtubeHomeRequest(const QString& language, const QString& country) {
     QJsonObject client{{"clientName", QString::fromLatin1(kWebClientName)},
                        {"clientVersion", QString::fromLatin1(kWebClientVersion)},
@@ -187,6 +198,9 @@ std::optional<FeedItem> YtFeed::itemFromRenderer(const QString& name, const QJso
     }
     if (item.title.isEmpty()) return std::nullopt;
 
+    // YouTube Music marks explicit songs with a badge whose icon is MUSIC_EXPLICIT_BADGE.
+    item.explicitContent = name.startsWith(QLatin1String("music")) &&
+                           QJsonDocument(r).toJson(QJsonDocument::Compact).contains("MUSIC_EXPLICIT_BADGE");
     item.videoId = r.value(QLatin1String("videoId")).toString();
     if (item.videoId.isEmpty()) item.videoId = idString(r, QStringLiteral("videoId"));
     item.playlistId = idString(r, QStringLiteral("playlistId"));
@@ -283,6 +297,43 @@ FeedPage YtFeed::parseMusicHome(const QJsonObject& response) {
     return page;
 }
 
+FeedPage YtFeed::parseMusicSearch(const QJsonObject& response) {
+    // Search answers use sectionListRenderer / musicShelfRenderer structures, not the
+    // browse-home response shape. Reuse the robust renderer parser over the search tree.
+    FeedPage page;
+    QList<QJsonObject> renderers;
+    const QStringList names = {QStringLiteral("musicResponsiveListItemRenderer"),
+                               QStringLiteral("musicTwoRowItemRenderer"),
+                               QStringLiteral("videoRenderer"),
+                               QStringLiteral("compactVideoRenderer")};
+    for (const QString& name : names) {
+        QList<QJsonObject> found;
+        findAll(response, name, found);
+        renderers.append(found);
+    }
+    QSet<QString> seen;
+    FeedSection section;
+    section.source = QStringLiteral("music");
+    section.title = QObject::tr("Search results");
+    for (int i = 0; i < renderers.size(); ++i) {
+        // The renderer name is inferred from its identifying fields below. Search results
+        // are mostly musicResponsiveListItemRenderer; video cards are accepted as fallback.
+        const QJsonObject& renderer = renderers[i];
+        QString name = renderer.contains(QLatin1String("flexColumns"))
+                           ? QStringLiteral("musicResponsiveListItemRenderer")
+                           : ((renderer.contains(QLatin1String("longBylineText")) || renderer.contains(QLatin1String("ownerText")))
+                                  ? (renderer.contains(QLatin1String("ownerText")) ? QStringLiteral("compactVideoRenderer") : QStringLiteral("videoRenderer")) : QStringLiteral("musicTwoRowItemRenderer"));
+        const auto item = itemFromRenderer(name, renderer);
+        if (!item || item->title.isEmpty()) continue;
+        const QString key = !item->videoId.isEmpty() ? item->videoId : item->title + QLatin1Char('|') + item->subtitle;
+        if (seen.contains(key)) continue;
+        seen.insert(key);
+        section.items.append(*item);
+    }
+    if (!section.items.isEmpty()) page.sections.append(section);
+    return page;
+}
+
 FeedPage YtFeed::parseMusicContinuation(const QJsonObject& response) {
     FeedPage page = parseMusicSections(response.value(QLatin1String("continuationContents")));
     if (page.continuation.isEmpty()) page.continuation = continuationOf(response);
@@ -314,7 +365,7 @@ FeedPage YtFeed::parseYoutubeHome(const QJsonObject& response) {
                     }
                 }
                 if (!section.items.isEmpty()) {
-                    if (section.title.isEmpty()) section.title = QObject::tr("From YouTube");
+                    if (section.title.isEmpty()) section.title = QObject::tr("From the web");
                     page.sections.append(section);
                 }
             }

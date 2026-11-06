@@ -216,12 +216,13 @@ Window {
             Behavior on opacity { NumberAnimation { duration: Theme.pageFadeMs } }
         }
 
-        PageSlot { name: "discover"; DiscoverPage { id: discoverPage; objectName: "discoverPage"; anchors.fill: parent; library: window.library; player: window.player; youtube: window.youtube; query: topBar.searchText } }
+        PageSlot { name: "discover"; DiscoverPage { id: discoverPage; objectName: "discoverPage"; anchors.fill: parent; library: window.library; player: window.player; youtube: window.youtube; video: window.video; query: topBar.searchText } }
         PageSlot { name: "home"; HomePage { id: homePage; objectName: "homePage"; anchors.fill: parent; player: window.player; library: window.library; series: window.series; query: topBar.searchText } }
         PageSlot { name: "library"; LibraryPage { id: libraryPage; objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player; series: window.series; video: window.video; query: topBar.searchText } }
+        PageSlot { name: "downloads"; DownloadsPage { anchors.fill: parent; youtube: window.youtube } }
         PageSlot { name: "playlists"; PlaylistsPage { id: playlistsPage; anchors.fill: parent; library: window.library; player: window.player; query: topBar.searchText } }
         PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; glass: window.glass; media: window.media; plugins: window.plugins; youtube: window.youtube } }
-        PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent; player: window.player; library: window.library; blur: window.glass ? window.glass.blurAvailable : false } }
+        PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent; player: window.player; library: window.library; settings: window.settings; blur: window.glass ? window.glass.blurAvailable : false } }
         PageSlot {
             name: "video"
             VideoPage {

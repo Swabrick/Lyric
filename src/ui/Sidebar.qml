@@ -38,6 +38,7 @@ Rectangle {
         NavItem { icon: "discover"; text: qsTr("Discover"); active: root.currentPage === "discover"; onClicked: root.navigate("discover") }
         NavItem { icon: "home"; text: qsTr("Home"); active: root.currentPage === "home"; onClicked: root.navigate("home") }
         NavItem { icon: "library"; text: qsTr("Library"); active: root.currentPage === "library"; onClicked: root.navigate("library") }
+        NavItem { icon: "download"; text: qsTr("Downloads"); active: root.currentPage === "downloads"; onClicked: root.navigate("downloads") }
     }
 
     // ---- Playlist section ----

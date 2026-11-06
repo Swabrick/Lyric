@@ -13,8 +13,11 @@ Rectangle {
     implicitHeight: Theme.searchHeight
     radius: height / 2
     color: input.activeFocus || hover.hovered ? Theme.pillHover : Theme.pill
+    border.width: input.activeFocus ? 1 : 0
+    border.color: Theme.accent
 
     Behavior on color { ColorAnimation { duration: Theme.hoverMs } }
+    Behavior on border.color { ColorAnimation { duration: Theme.hoverMs } }
 
     function focusField() { input.forceActiveFocus() }
 
@@ -36,7 +39,8 @@ Rectangle {
         selectionColor: Theme.accent
         selectedTextColor: Theme.accentText
         font.family: Theme.fontFamily
-        font.pixelSize: Math.round(Theme.fontSmall + 0.5)
+        font.pixelSize: 13
+        font.weight: Font.Medium
         onAccepted: root.accepted()
 
         Text {

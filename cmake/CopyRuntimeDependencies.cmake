@@ -26,11 +26,14 @@ function(copy_runtime_dependencies_for_targets)
     list(JOIN targetFileExprs "|" targetFilesJoined)
 
     list(GET ARGV 0 firstTarget)
+    if(NOT LYRIC_MSYS2_ROOT)
+        set(LYRIC_MSYS2_ROOT "C:/msys64")  # the default install place (the cache variable is set in the top CMakeLists)
+    endif()
 
     add_custom_target(copy_runtime_dlls ALL
         COMMAND ${CMAKE_COMMAND}
             "-DTARGET_EXES=${targetFilesJoined}"
-            -DSEARCH_DIR=C:/msys64/clang64/bin
+            -DSEARCH_DIR=${LYRIC_MSYS2_ROOT}/clang64/bin
             "-DOUTPUT_DIR=$<TARGET_FILE_DIR:${firstTarget}>"
             -P ${CMAKE_SOURCE_DIR}/cmake/CopyRuntimeDependenciesScript.cmake
         DEPENDS ${ARGV}

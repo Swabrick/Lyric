@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -256,14 +257,119 @@ TEST(HttpInputStreamTest, TheFirstPieceCanBeSmallerSoASongStartsSooner) {
     ASSERT_NE(stream, nullptr);
     EXPECT_LE(server.biggestRangeAsked(), 5000) << "the first request is the small one";
     std::vector<std::uint8_t> head(5000);
-    ASSERT_EQ(stream->read(head.data(), head.size()), head.size());
+    std::size_t got = 0;
+    while (got < head.size()) {
+        const std::size_t n = stream->read(head.data() + got, head.size() - got);
+        ASSERT_GT(n, 0u);
+        got += n;
+    }
     EXPECT_EQ(head, std::vector<std::uint8_t>(data.begin(), data.begin() + 5000));
-    EXPECT_EQ(server.requests(), 1);
     std::uint8_t one;
     ASSERT_EQ(stream->read(&one, 1), 1u);
     EXPECT_EQ(one, data[5000]);
-    EXPECT_EQ(server.requests(), 2) << "the next piece is a normal-sized one";
+    EXPECT_GE(server.requests(), 2) << "the next piece is a normal-sized one";
     EXPECT_LE(server.biggestRangeAsked(), 30000);
+}
+
+namespace {
+bool waitForRequests(const RangeServer& server, int count, int milliseconds = 3000) {
+    for (int waited = 0; waited < milliseconds; waited += 10) {
+        if (server.requests() >= count) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+} // namespace
+
+TEST(HttpInputStreamTest, TheNextPieceIsFetchedBeforeTheReaderNeedsIt) {
+    const auto data = pattern(40000);
+    RangeServer server(data);
+    auto stream = HttpInputStream::open(optionsFor(server, 10000));
+    ASSERT_NE(stream, nullptr);
+    std::vector<std::uint8_t> part(6000);  // past the half way mark of the first piece
+    std::size_t got = 0;
+    while (got < part.size()) {
+        const std::size_t n = stream->read(part.data() + got, part.size() - got);
+        ASSERT_GT(n, 0u);
+        got += n;
+    }
+    EXPECT_TRUE(waitForRequests(server, 2)) << "the second piece should already be on its way";
+    std::vector<std::uint8_t> all(part.begin(), part.end());
+    const auto rest = readAll(*stream);
+    all.insert(all.end(), rest.begin(), rest.end());
+    EXPECT_EQ(all, data) << "read-ahead must not change a single byte";
+}
+
+TEST(HttpInputStreamTest, ReadAheadCanBeSwitchedOff) {
+    RangeServer server(pattern(40000));
+    auto options = optionsFor(server, 10000);
+    options.readAhead = false;
+    auto stream = HttpInputStream::open(options);
+    ASSERT_NE(stream, nullptr);
+    std::vector<std::uint8_t> part(7000);
+    std::size_t got = 0;
+    while (got < part.size()) {
+        const std::size_t n = stream->read(part.data() + got, part.size() - got);
+        ASSERT_GT(n, 0u);
+        got += n;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT_EQ(server.requests(), 1);
+}
+
+TEST(HttpInputStreamTest, PreloadPutsTheStartOfTheSongInMemory) {
+    const auto data = pattern(50000);
+    RangeServer server(data);
+    auto options = optionsFor(server, 20000);
+    options.firstChunkBytes = 8000;
+    auto stream = HttpInputStream::open(options);
+    ASSERT_NE(stream, nullptr);
+    EXPECT_TRUE(stream->preload(3000));
+    std::vector<std::uint8_t> head(8000);
+    std::size_t got = 0;
+    while (got < head.size()) {
+        const std::size_t n = stream->read(head.data() + got, head.size() - got);
+        ASSERT_GT(n, 0u);
+        got += n;
+    }
+    EXPECT_EQ(head, std::vector<std::uint8_t>(data.begin(), data.begin() + 8000));
+}
+
+TEST(HttpInputStreamTest, SeekingBackIntoAPieceAlreadyHeldNeedsNoNewRequest) {
+    const auto data = pattern(20000);
+    RangeServer server(data);
+    auto options = optionsFor(server, 20000);
+    options.readAhead = false;
+    auto stream = HttpInputStream::open(options);
+    ASSERT_NE(stream, nullptr);
+    std::vector<std::uint8_t> sink(15000);
+    std::size_t got = 0;
+    while (got < sink.size()) {
+        const std::size_t n = stream->read(sink.data() + got, sink.size() - got);
+        ASSERT_GT(n, 0u);
+        got += n;
+    }
+    ASSERT_TRUE(stream->seek(100));
+    std::uint8_t buf[100];
+    ASSERT_EQ(stream->read(buf, sizeof(buf)), sizeof(buf));
+    EXPECT_EQ(std::vector<std::uint8_t>(buf, buf + 100), std::vector<std::uint8_t>(data.begin() + 100, data.begin() + 200));
+    EXPECT_EQ(server.requests(), 1);
+}
+
+TEST(HttpInputStreamTest, ASeekWhileTheNextPieceIsArrivingStillReadsTheRightBytes) {
+    const auto data = pattern(80000);
+    RangeServer server(data);
+    auto stream = HttpInputStream::open(optionsFor(server, 10000));
+    ASSERT_NE(stream, nullptr);
+    std::uint8_t buf[6000];
+    ASSERT_GT(stream->read(buf, sizeof(buf)), 0u);
+    for (const std::int64_t target : {70000, 20000, 0, 45000, 79990}) {
+        ASSERT_TRUE(stream->seek(target));
+        std::uint8_t one[8];
+        const std::size_t n = stream->read(one, sizeof(one));
+        ASSERT_GT(n, 0u);
+        EXPECT_EQ(std::vector<std::uint8_t>(one, one + n), std::vector<std::uint8_t>(data.begin() + target, data.begin() + target + static_cast<std::int64_t>(n)));
+    }
 }
 
 TEST(HttpInputStreamTest, AMissingFileAndAnUnreachableServerBothFailWithAReason) {

@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.22)
+project(wk CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_AUTOMOC ON)
+find_package(Qt6 REQUIRED COMPONENTS Core)
+# LYRIC_SRC = the repository root
+set(U $ENV{LYRIC_SRC}/src/ui)
+add_executable(wk check.cpp ${U}/YtWorker.cpp ${U}/YtWorker.hpp ${U}/YtDlp.cpp ${U}/YtDlp.hpp)
+target_include_directories(wk PRIVATE ${U})
+target_link_libraries(wk Qt6::Core)

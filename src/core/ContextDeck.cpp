@@ -1,4 +1,5 @@
 #include "Lyric/core/ContextDeck.hpp"
+#include "Lyric/core/SqliteTransaction.hpp"
 
 #include <sqlite3.h>
 
@@ -18,7 +19,9 @@ constexpr int kPlayed = 2;
 class Statement {
 public:
     Statement(sqlite3* db, const char* sql) {
-        if (sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr) != SQLITE_OK) {
+        const int rc = sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr);
+        if (rc != SQLITE_OK) {
+            noteSqliteResult(rc);  // a failed statement makes the enclosing transaction roll back
             stmt_ = nullptr;
         }
     }
@@ -38,10 +41,15 @@ public:
     }
     void integer(int index, int value) { sqlite3_bind_int(stmt_, index, value); }
     void real(int index, double value) { sqlite3_bind_double(stmt_, index, value); }
-    bool step() { return stmt_ && sqlite3_step(stmt_) == SQLITE_ROW; }
+    bool step() {
+        if (!stmt_) return false;
+        const int rc = sqlite3_step(stmt_);
+        noteSqliteResult(rc);
+        return rc == SQLITE_ROW;
+    }
     void run() {
         if (stmt_) {
-            sqlite3_step(stmt_);
+            noteSqliteResult(sqlite3_step(stmt_));
         }
     }
     std::string columnText(int index) const {
@@ -58,16 +66,7 @@ private:
 
 /// Groups many statements into one transaction (a rewrite of a 20k deck takes
 /// milliseconds instead of minutes).
-class Transaction {
-public:
-    explicit Transaction(sqlite3* db) : db_(db) { sqlite3_exec(db_, "BEGIN", nullptr, nullptr, nullptr); }
-    ~Transaction() { sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr); }
-    Transaction(const Transaction&) = delete;
-    Transaction& operator=(const Transaction&) = delete;
-
-private:
-    sqlite3* db_;
-};
+using Transaction = SqliteTransaction;  // commits only if every statement worked, else rolls back
 
 } // namespace
 

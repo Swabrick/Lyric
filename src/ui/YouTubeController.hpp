@@ -5,6 +5,8 @@
 #include "YtFeed.hpp"
 #include "YtResolver.hpp"
 
+#include "Lyric/core/DiscoverPlanner.hpp"
+
 #include "Lyric/core/SettingsStore.hpp"
 
 #include <QNetworkAccessManager>
@@ -76,6 +78,8 @@ class YouTubeController : public QObject {
     Q_PROPERTY(QString ffmpegPath READ ffmpegPath WRITE setFfmpegPath NOTIFY toolsChanged)
     Q_PROPERTY(QString cookiesBrowser READ cookiesBrowser WRITE setCookiesBrowser NOTIFY toolsChanged)
     Q_PROPERTY(QString toolStatus READ toolStatus NOTIFY toolsChanged)  // progress of an install / update
+    Q_PROPERTY(QString helperStatus READ helperStatus NOTIFY toolsChanged)  // the yt-dlp helper that keeps look-ups fast
+    Q_PROPERTY(bool helperReady READ helperReady NOTIFY toolsChanged)
     Q_PROPERTY(bool toolBusy READ toolBusy NOTIFY toolsChanged)
     Q_PROPERTY(bool httpsStreaming READ httpsStreaming CONSTANT)  // can this FFmpeg fetch https?
 
@@ -93,7 +97,7 @@ public:
     QVariantList forYou() const { return forYou_; }
     QVariantList musicShelves() const { return musicShelves_; }
     QVariantList youtubeShelves() const { return youtubeShelves_; }
-    bool loading() const { return pending_ > 0; }
+    bool loading() const { return pending_ > 0 || discoverPending_ > 0; }
     bool canLoadMore() const { return !musicContinuation_.isEmpty() && !loadingMore_; }
     QString status() const { return status_; }
     bool online() const { return online_; }
@@ -131,6 +135,8 @@ public:
     bool onlineAutoplay() const { return store_.getBool("onlineAutoplay", true); }
     void setOnlineAutoplay(bool on);
     QStringList streamLog() const { return streamLog_; }
+    QString helperStatus() const;
+    bool helperReady() const;
     QString diagnosticReport() const { return diagnosticReport_; }
     bool diagnosing() const { return diagnosing_; }
 
@@ -155,6 +161,10 @@ public slots:
     void refresh();
     void loadMore();
     void saveFeedDiagnostics();
+    /// The pointer rests on a song's card: get it ready to play (look it up, connect, load its first piece).
+    void hint(const QString& videoId);
+    /// A "mix" card: makes a playlist from the songs behind it and plays it.
+    void playMix(const QVariantMap& item);
 
     // Search (the top box on the Discover screen)
     void search(const QString& query);
@@ -235,19 +245,41 @@ private:
         int count;
         QString kind;
         std::function<void(QList<FeedItem>, QString)> done;
+        bool noHelper = false;  ///< run yt-dlp itself (the helpers could not do it)
     };
 
     // online listening
     void extendRadio(const QString& lastAddress);
     void prefetch(const QStringList& videoIds);
+    void prewarmFeed();
+
+    // Discover: the shelves planned from what you listen to (see core::planDiscover), filled by searches.
+    void buildDiscover();
+    void runPlan(const lyric::core::SectionPlan& plan, std::function<void(QVariantMap)> done);
+    void searchOnline(const QString& query, int maxItems, std::function<void(QList<FeedItem>)> done);
+    void loadDiscoverMemory();
+    void saveDiscoverMemory();
+    QVariantList pickForShelf(const QList<FeedItem>& items, const lyric::core::SectionPlan& plan) const;
+    void refreshHelpers(bool restart);
     void appendLog(const QString& line);
     QStringList sessionIdsAfter(const QString& videoId, int count) const;
     QStringList sessionIds_;                    // the videos of the online list, in order
     QSet<QString> sessionSeen_;                 // every video already in this online list
     QHash<QString, QString> sessionQuery_;      // videoId -> "artist title", a seed when the radio is empty
     bool radioBusy_ = false;
-    bool radioFallbackTried_ = false;
+    QSet<QString> radioFallbackAttempted_;
+    QHash<QString, int> sessionArtistCounts_;
+    QHash<QString, QString> sessionArtist_;
     QStringList streamLog_;
+    QSet<QString> hinted_;
+    QVariantList discoverShelves_;
+    int discoverPending_ = 0;
+    quint64 discoverSerial_ = 0;
+    QStringList seenIds_, seenQueries_;   // what recent refreshes showed and asked for, so the next one is different
+    QHash<QString, QPair<qint64, QList<FeedItem>>> searchCache_;
+    QThreadPool flatPool_;
+    bool helperAllowed_ = true;
+    bool helperWatched_ = false;
     QString diagnosticReport_;
     bool diagnosing_ = false;
     QThreadPool prefetchPool_;

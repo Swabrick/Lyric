@@ -20,6 +20,7 @@ struct FeedItem {
     QString subtitle;    ///< artist / channel / "Album - Artist"
     QString thumb;       ///< picture address (https)
     QString duration;    ///< "3:21" or ""
+    bool explicitContent = false;  ///< carries YouTube Music's "E" badge
     bool playable() const { return !videoId.isEmpty(); }
     QVariantMap toVariant() const;
 };
@@ -51,10 +52,13 @@ public:
     /// The request bodies (JSON) for the browse endpoint.
     static QByteArray musicHomeRequest(const QString& language, const QString& country);
     static QByteArray youtubeHomeRequest(const QString& language, const QString& country);
+    /// The body of a YouTube Music search (the "search" endpoint).
+    static QByteArray musicSearchRequest(const QString& query, const QString& language, const QString& country);
     static QByteArray continuationRequest(const QString& clientName, const QString& clientVersion, const QString& language,
                                           const QString& country);
 
     static FeedPage parseMusicHome(const QJsonObject& response);
+    static FeedPage parseMusicSearch(const QJsonObject& response);
     static FeedPage parseMusicContinuation(const QJsonObject& response);
     static FeedPage parseYoutubeHome(const QJsonObject& response);
 

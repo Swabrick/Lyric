@@ -145,17 +145,17 @@ QString YtDlp::friendlyError(const QString& stderrText, const QString& fallback)
     }
     const QString lower = line.toLower();
     if (lower.contains(QLatin1String("sign in to confirm")) || lower.contains(QLatin1String("not a bot"))) {
-        return QObject::tr("YouTube wants proof you are not a robot. Update yt-dlp (Settings) or choose a browser to borrow its YouTube login.");
+        return QObject::tr("The service wants proof you are not a robot. Update yt-dlp (Settings) or choose a browser to borrow its login.");
     }
     if (lower.contains(QLatin1String("private video"))) return QObject::tr("This video is private.");
     if (lower.contains(QLatin1String("video unavailable")) || lower.contains(QLatin1String("not available")))
         return QObject::tr("This video is not available (removed, or blocked in your country).");
     if (lower.contains(QLatin1String("age")) && lower.contains(QLatin1String("restrict")))
-        return QObject::tr("This video is age-restricted. Choose a browser with a YouTube login in Settings.");
-    if (lower.contains(QLatin1String("http error 403"))) return QObject::tr("YouTube refused the request (403). Updating yt-dlp usually fixes this.");
+        return QObject::tr("This video is age-restricted. Choose a browser with a login in Settings.");
+    if (lower.contains(QLatin1String("http error 403"))) return QObject::tr("The service refused the request (403). Updating yt-dlp usually fixes this.");
     if (lower.contains(QLatin1String("unable to download")) || lower.contains(QLatin1String("urlopen error")) ||
         lower.contains(QLatin1String("getaddrinfo")) || lower.contains(QLatin1String("timed out")))
-        return QObject::tr("Could not reach YouTube. Check the internet connection.");
+        return QObject::tr("Could not reach the online service. Check the internet connection.");
     if (lower.contains(QLatin1String("ffmpeg")) && (lower.contains(QLatin1String("not found")) || lower.contains(QLatin1String("not installed"))))
         return QObject::tr("ffmpeg was not found. Install it or set its location in Settings.");
     if (!line.isEmpty()) {
@@ -196,7 +196,7 @@ YtDlp::Result YtDlp::runBlocking(const QStringList& args, int timeoutMs, bool ex
     if (!finished) {
         process.kill();
         process.waitForFinished(2000);
-        result.error = cancelRuns_.load() ? QObject::tr("Stopped.") : QObject::tr("YouTube took too long to answer.");
+        result.error = cancelRuns_.load() ? QObject::tr("Stopped.") : QObject::tr("The online service took too long to answer.");
         return result;
     }
     result.rawOutput = process.readAllStandardOutput();

@@ -5,16 +5,18 @@ import QtQuick
 Item {
     id: root
 
+    signal hinted()   // the pointer has rested on the card: a click is likely
+
     property url cover: ""
     property string title: ""
     property string subtitle: ""
     property string icon: "note"
-    property int round: 8
-    property real artHeight: 128
+    property int round: 10
+    property real artHeight: 132
     signal clicked()
     signal playClicked()
 
-    implicitWidth: 122
+    implicitWidth: 128
     implicitHeight: artHeight + 54
 
     Cover {
@@ -53,7 +55,7 @@ Item {
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: 13
-            font.weight: Font.Medium
+            font.weight: Font.DemiBold
         }
         Text {
             width: parent.width
@@ -63,9 +65,11 @@ Item {
             color: Theme.textTertiary
             font.family: Theme.fontFamily
             font.pixelSize: 11
+            font.weight: Font.Medium
         }
     }
 
     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+    Timer { interval: 220; running: hover.hovered; repeat: false; onTriggered: root.hinted() }
     TapHandler { onTapped: root.clicked() }
 }

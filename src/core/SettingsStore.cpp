@@ -116,13 +116,15 @@ bool SettingsStore::save() const {
     }
     std::filesystem::rename(temp, path, ec);
     if (ec) {
-        // Some file systems refuse to rename over an existing file: remove it first.
-        std::filesystem::remove(path, ec);
+        // Some file systems refuse to rename over an existing file: copy over it instead. The old file is never
+        // deleted first, so a failure here leaves the last good settings in place.
         ec.clear();
-        std::filesystem::rename(temp, path, ec);
+        std::filesystem::copy_file(temp, path, std::filesystem::copy_options::overwrite_existing, ec);
         if (ec) {
+            std::filesystem::remove(temp, ec);
             return false;
         }
+        std::filesystem::remove(temp, ec);
     }
     dirty_ = false;
     return true;

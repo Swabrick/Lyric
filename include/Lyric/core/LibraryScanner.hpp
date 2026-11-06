@@ -26,6 +26,9 @@ struct ScanResult {
     int removed = 0;      // files that no longer exist
     int failed = 0;       // looked like audio but could not be read
     bool cancelled = false;
+    /// False when the folder could not be looked at in full (unplugged drive, a read error part way): nothing is
+    /// forgotten after such a scan, because songs that were not visited are not necessarily gone.
+    bool complete = true;
 };
 
 /// Walks `folder` (UTF-8) and brings the library up to date: new files are

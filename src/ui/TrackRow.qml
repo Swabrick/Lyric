@@ -18,10 +18,13 @@ Rectangle {
     property bool showAlbum: true
     property string trailingNote: ""        // e.g. "12 plays" instead of the length
     property bool current: false
+    property bool unplayable: false     // the file is gone: shown dimmed, a click does nothing
+    property bool explicit: false       // carries an "E" tag
     signal activated()
 
     height: 52
     radius: 10
+    opacity: unplayable ? 0.45 : 1
     color: current ? "#2A2826" : (hover.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
     Behavior on color { ColorAnimation { duration: Theme.hoverMs } }
 
@@ -105,8 +108,17 @@ Rectangle {
             color: Theme.accentBright
             anchors.verticalCenter: parent.verticalCenter
         }
+        Rectangle {
+            visible: row.explicit
+            width: 16
+            height: 16
+            radius: 3
+            color: Theme.textTertiary
+            anchors.verticalCenter: parent.verticalCenter
+            Text { anchors.centerIn: parent; text: "E"; color: Theme.accentText; font.family: Theme.fontFamily; font.pixelSize: 10; font.weight: Font.Bold }
+        }
         Text {
-            text: row.trailingNote.length > 0 ? row.trailingNote : row.durationText
+            text: row.unplayable ? qsTr("Unavailable") : (row.trailingNote.length > 0 ? row.trailingNote : row.durationText)
             color: Theme.textTertiary
             font.family: Theme.fontFamily
             font.pixelSize: 12
@@ -129,7 +141,7 @@ Rectangle {
     }
 
     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-    TapHandler { acceptedButtons: Qt.LeftButton; onTapped: row.activated() }
+    TapHandler { acceptedButtons: Qt.LeftButton; onTapped: if (!row.unplayable) row.activated() }
     TapHandler {
         acceptedButtons: Qt.RightButton
         onTapped: (point) => {

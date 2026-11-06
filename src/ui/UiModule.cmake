@@ -54,12 +54,14 @@ set(LYRIC_UI_QML
     DetailView.qml
     PageFrame.qml
     pages/DiscoverPage.qml
+    pages/DownloadsPage.qml
     pages/HomePage.qml
     pages/LibraryPage.qml
     pages/PlaylistsPage.qml
     pages/SettingsPage.qml
     pages/NowPlayingPage.qml
     IdleCanvas.qml
+    LoopingVisual.qml
     MiniPlayer.qml
     ToggleSwitch.qml
     SegmentedControl.qml
@@ -153,6 +155,10 @@ target_sources(lyric PRIVATE
     "${LYRIC_UI_DIR}/OsMediaIntegration.cpp"
     "${LYRIC_UI_DIR}/YtDlp.hpp"
     "${LYRIC_UI_DIR}/YtDlp.cpp"
+    "${LYRIC_UI_DIR}/YtWorker.hpp"
+    "${LYRIC_UI_DIR}/YtWorker.cpp"
+    "${LYRIC_UI_DIR}/YouTubeDiscover.cpp"
+    "${LYRIC_UI_DIR}/YtWorkerScript.hpp"
     "${LYRIC_UI_DIR}/YtResolver.hpp"
     "${LYRIC_UI_DIR}/YtResolver.cpp"
     "${LYRIC_UI_DIR}/YtFeed.hpp"

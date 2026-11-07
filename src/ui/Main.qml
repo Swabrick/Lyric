@@ -186,17 +186,30 @@ Window {
         id: topBar
         objectName: "topBar"
         visible: !window.inVideoPage
+        z: 40      // above the pages, so the search drop-down can hang over them
         x: Theme.sidebarWidth
         y: 0
         width: parent.width - Theme.sidebarWidth - Theme.windowMarginRight
         mode: window.onNowPlaying ? "nowPlaying" : "search"
         placeholder: window.searchHint
-        searchMaxWidth: 480
+        searchMaxWidth: 520
         profileName: window.profileName
         profilePicture: window.profilePicture
+        // The drop-down under the search box belongs to Discover's online search.
+        dropdownEnabled: window.page === "discover" && window.youtube !== null
+        dropdownSearching: window.youtube ? window.youtube.searching : false
+        dropdownResults: window.youtube && window.page === "discover" ? window.youtube.searchResults : []
+        dropdownRecents: window.youtube ? window.youtube.recentSearches : []
         onBackClicked: window.closeNowPlaying()
         onSettingsClicked: window.navigate("settings")
         onProfileClicked: window.editProfile()
+        onItemChosen: (item) => discoverPage.pick(item)
+        onItemQueued: (item) => { if (window.youtube) window.youtube.addToQueue(item) }
+        onRecentRemoved: (item) => {
+            if (!window.youtube) return
+            window.youtube.forgetSearch(item.videoId || item.browseId || item.playlistId || item.title)
+        }
+        onRecentsCleared: { if (window.youtube) window.youtube.clearRecentSearches() }
     }
 
     Item {
@@ -216,7 +229,7 @@ Window {
             Behavior on opacity { NumberAnimation { duration: Theme.pageFadeMs } }
         }
 
-        PageSlot { name: "discover"; DiscoverPage { id: discoverPage; objectName: "discoverPage"; anchors.fill: parent; library: window.library; player: window.player; youtube: window.youtube; video: window.video; query: topBar.searchText } }
+        PageSlot { name: "discover"; DiscoverPage { id: discoverPage; objectName: "discoverPage"; anchors.fill: parent; library: window.library; player: window.player; youtube: window.youtube; video: window.video; query: topBar.searchText; onSearchRequested: (text) => topBar.searchText = text } }
         PageSlot { name: "home"; HomePage { id: homePage; objectName: "homePage"; anchors.fill: parent; player: window.player; library: window.library; series: window.series; query: topBar.searchText } }
         PageSlot { name: "library"; LibraryPage { id: libraryPage; objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player; series: window.series; video: window.video; query: topBar.searchText } }
         PageSlot { name: "downloads"; DownloadsPage { anchors.fill: parent; youtube: window.youtube } }

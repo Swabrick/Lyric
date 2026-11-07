@@ -16,23 +16,61 @@ Item {
     property string profileName: ""
     property url profilePicture: ""
 
+    // The drop-down under the search box (online search on Discover).
+    property bool dropdownEnabled: false
+    property bool dropdownSearching: false
+    property var dropdownResults: []
+    property var dropdownRecents: []
+    property bool dismissed: false      // closed by Escape or by choosing something; reopens when typing again
+    readonly property bool dropdownOpen: dropdownEnabled && mode === "search" && search.inputFocused && !dismissed
+    onSearchTextChanged: dismissed = false
+
     signal backClicked()
     signal searchAccepted()
     signal settingsClicked()
     signal profileClicked()
+    signal itemChosen(var item)
+    signal itemQueued(var item)
+    signal recentRemoved(var item)
+    signal recentsCleared()
 
     height: Theme.topBarHeight
 
     function focusSearch() { search.focusField() }
 
-    // ---- Left ----
+    // ---- Middle: the search box, centred in the bar ----
     SearchField {
         id: search
         visible: root.mode === "search"
-        x: 0
+        x: Math.round((root.width - width) / 2)
         y: 13
-        width: Math.min(root.searchMaxWidth, root.width * 0.5)
-        onAccepted: root.searchAccepted()
+        width: Math.max(220, Math.min(root.searchMaxWidth, root.width - 2 * 190))
+        onActiveFocusChanged: if (inputFocused) root.dismissed = false
+        onNavigate: (delta) => { if (root.dropdownOpen) dropdown.move(delta) }
+        onEscaped: root.dismissed = true
+        onAccepted: {
+            if (root.dropdownOpen && dropdown.chooseCurrent()) return
+            root.dismissed = true
+            root.searchAccepted()
+        }
+    }
+
+    SearchDropdown {
+        id: dropdown
+        x: search.x
+        y: search.y + search.height + 8
+        width: search.width
+        z: 50
+        opened: root.dropdownOpen
+        query: search.text
+        searching: root.dropdownSearching
+        results: root.dropdownResults
+        recents: root.dropdownRecents
+        onItemChosen: (item) => { root.dismissed = true; root.itemChosen(item) }
+        onSuggestionChosen: (text) => { search.text = text; root.dismissed = true; root.searchAccepted() }
+        onItemQueued: (item) => root.itemQueued(item)
+        onRecentRemoved: (item) => root.recentRemoved(item)
+        onRecentsCleared: root.recentsCleared()
     }
 
     Row {
@@ -53,12 +91,29 @@ Item {
             TapHandler { onTapped: root.backClicked() }
         }
 
-        Text {
+        // The "Now Playing" pill of the player screen: a small equaliser icon and the title.
+        Rectangle {
             anchors.verticalCenter: parent.verticalCenter
-            text: root.title
-            color: Theme.textSecondary
-            font.family: Theme.fontFamily
-            font.pixelSize: Math.round(Theme.fontSmall + 0.5)
+            width: pillRow.width + 28
+            height: 36
+            radius: 18
+            color: Theme.pill
+            border.width: 1
+            border.color: Theme.panelBorder
+            Row {
+                id: pillRow
+                anchors.centerIn: parent
+                spacing: 8
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: "bars"; size: 16; color: Theme.textPrimary }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.title
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Math.round(Theme.fontSmall + 1)
+                    font.weight: Font.Medium
+                }
+            }
         }
     }
 

@@ -56,6 +56,11 @@ class YouTubeController : public QObject {
     Q_PROPERTY(QString searchQuery READ searchQuery NOTIFY searchChanged)
     Q_PROPERTY(QVariantList searchResults READ searchResults NOTIFY searchChanged)
     Q_PROPERTY(bool searching READ searching NOTIFY searchChanged)
+    /// What the search box looks for: "music" (songs, audio only) or "video" (YouTube videos).
+    Q_PROPERTY(QString searchMode READ searchMode WRITE setSearchMode NOTIFY searchChanged)
+
+    /// What was last chosen in the search box (newest first, at most 8): shown when the box is focused and empty.
+    Q_PROPERTY(QVariantList recentSearches READ recentSearches NOTIFY recentSearchesChanged)
 
     // ---- An opened album / playlist / artist ----
     Q_PROPERTY(bool collectionOpen READ collectionOpen NOTIFY collectionChanged)
@@ -85,6 +90,7 @@ class YouTubeController : public QObject {
 
     // ---- Online listening ----
     Q_PROPERTY(bool onlineAutoplay READ onlineAutoplay WRITE setOnlineAutoplay NOTIFY toolsChanged)  // keep playing similar songs
+    Q_PROPERTY(bool skipNonMusic READ skipNonMusic WRITE setSkipNonMusic NOTIFY toolsChanged)  // leave out spoken intros, sponsor reads ...
     Q_PROPERTY(QStringList streamLog READ streamLog NOTIFY streamLogChanged)  // what took how long, newest last
     Q_PROPERTY(QString diagnosticReport READ diagnosticReport NOTIFY diagnosticsChanged)
     Q_PROPERTY(bool diagnosing READ diagnosing NOTIFY diagnosticsChanged)
@@ -106,6 +112,9 @@ public:
     QString searchQuery() const { return searchQuery_; }
     QVariantList searchResults() const { return searchResults_; }
     bool searching() const { return searching_; }
+    QVariantList recentSearches() const { return recentSearches_; }
+    QString searchMode() const { return searchMode_; }
+    void setSearchMode(const QString& mode);
 
     bool collectionOpen() const { return collectionOpen_; }
     QString collectionTitle() const { return collectionTitle_; }
@@ -134,6 +143,8 @@ public:
 
     bool onlineAutoplay() const { return store_.getBool("onlineAutoplay", true); }
     void setOnlineAutoplay(bool on);
+    bool skipNonMusic() const { return store_.getBool("skipNonMusic", true); }
+    void setSkipNonMusic(bool on);
     QStringList streamLog() const { return streamLog_; }
     QString helperStatus() const;
     bool helperReady() const;
@@ -168,6 +179,9 @@ public slots:
 
     // Search (the top box on the Discover screen)
     void search(const QString& query);
+    void rememberSearch(const QVariantMap& item);   ///< the result that was chosen goes to the top of the recent list
+    void forgetSearch(const QString& key);          ///< one entry (its videoId, browseId or playlistId) leaves the list
+    void clearRecentSearches();
 
     // Play
     void play(const QVariantMap& item);                       ///< a song / video card
@@ -200,6 +214,7 @@ signals:
     void loadingChanged();
     void statusChanged();
     void searchChanged();
+    void recentSearchesChanged();
     void collectionChanged();
     void downloadsChanged();
     void toolsChanged();
@@ -250,6 +265,10 @@ private:
 
     // online listening
     void extendRadio(const QString& lastAddress);
+    /// Looks up the non-music stretches (spoken intros, sponsor reads, end cards) of an online song, once,
+    /// and tells the player, which then leaves them out. `knownSeconds` is the length the feed gave (0: unknown).
+    void fetchSkipSegments(const QString& videoId, double knownSeconds);
+    QSet<QString> skipRequested_;
     void prefetch(const QStringList& videoIds);
     void prewarmFeed();
 
@@ -257,6 +276,10 @@ private:
     void buildDiscover();
     void runPlan(const lyric::core::SectionPlan& plan, std::function<void(QVariantMap)> done);
     void searchOnline(const QString& query, int maxItems, std::function<void(QList<FeedItem>)> done);
+    /// The search box's search. "music": songs only (the service's song filter, then anything that is not a
+    /// plain video); "video": youtube.com videos. Falls back to yt-dlp when the service gives nothing readable.
+    void searchMedia(const QString& query, const QString& mode, int maxItems, std::function<void(QList<FeedItem>)> done);
+    QString searchKey(const QString& query) const;
     void loadDiscoverMemory();
     void saveDiscoverMemory();
     QVariantList pickForShelf(const QList<FeedItem>& items, const lyric::core::SectionPlan& plan) const;
@@ -334,6 +357,10 @@ private:
 
     // search
     QString searchQuery_;
+    QString searchMode_ = QStringLiteral("music");
+    QVariantList recentSearches_;
+    void loadRecentSearches();
+    void saveRecentSearches();
     QVariantList searchResults_;
     bool searching_ = false;
     QTimer searchTimer_;

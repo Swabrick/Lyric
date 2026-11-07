@@ -19,7 +19,7 @@ QtObject {
     readonly property color sidebarBg: glass ? Qt.rgba(0.043, 0.059, 0.067, 0.45) : "#0B0F11"
     readonly property color panelBg: glass ? Qt.rgba(0.055, 0.071, 0.082, 0.72) : "#0E1215"       // main content panels
     readonly property color sidePanelBg: glass ? Qt.rgba(0.063, 0.078, 0.082, 0.72) : "#101415"   // right-hand column panels
-    readonly property color panelBorder: "#202629"
+    readonly property color panelBorder: "#252C30"
     readonly property color pill: "#191F22"          // search field, inactive chips
     readonly property color pillHover: "#252D31"
     readonly property color navActive: "#20282B"     // selected sidebar row
@@ -45,7 +45,7 @@ QtObject {
     readonly property int gutter: 14                 // gap between panels
     readonly property int windowMarginRight: 15
     readonly property int windowMarginBottom: 10
-    readonly property int panelRadius: 16
+    readonly property int panelRadius: 18
     readonly property int rowRadius: 12
     readonly property int thumbRadius: 6
     readonly property int navItemWidth: 186

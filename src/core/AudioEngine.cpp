@@ -24,6 +24,10 @@ namespace {
 
 constexpr std::size_t kTrackBufferCapacity = 48000 * 8 * 2; // ~8s stereo @ 48kHz of decode-ahead
 
+/// An incoming song is entered this far in or further: the decoder seeks there instead of reading and
+/// discarding everything before it.
+constexpr double kSeekEntrySeconds = 3.0;
+
 /// Sends audio to the real sound device.
 class DeviceSink final : public IAudioSink {
 public:
@@ -434,6 +438,11 @@ void AudioEngine::setTransitionLogger(std::function<void(const std::string&)> lo
     transitionLogger_ = std::move(logger);
 }
 
+void AudioEngine::setSkipRegistry(std::shared_ptr<SkipRegistry> registry) {
+    std::lock_guard<std::mutex> lock(settingsMutex_);
+    skipRegistry_ = std::move(registry);
+}
+
 void AudioEngine::setAnalysisCache(std::shared_ptr<TrackAnalysisCache> cache) {
     std::lock_guard<std::mutex> lock(settingsMutex_);
     sharedAnalysisCache_ = std::move(cache);
@@ -651,11 +660,12 @@ void AudioEngine::playQueue() {
         double crossfadeSeconds;
         std::function<void(const std::string&)> logger;
         double firstTrackStartOffsetSeconds;
+        std::shared_ptr<SkipRegistry> skip;
     };
     auto takeSettings = [this]() {
         std::lock_guard<std::mutex> lock(settingsMutex_);
         Settings s{transitionMode_, transitionOptions_, crossfadeDurationSeconds_, transitionLogger_,
-                   firstTrackStartOffsetSeconds_};
+                   firstTrackStartOffsetSeconds_, skipRegistry_};
         s.options.preferredCrossfadeSeconds = s.crossfadeSeconds;
         return s;
     };
@@ -838,8 +848,42 @@ void AudioEngine::playQueue() {
             }
         }
 
-        const long totalFrames = std::lround(current->info.durationSeconds * sampleRate);
-        const long simpleFadeFrames = std::lround(settings.crossfadeSeconds * sampleRate);
+        // ---- The non-music stretches of this song (see setSkipRegistry) ----
+        // Everything below that talks about "the end of the song" means the end of its MUSIC: the start of a
+        // trailing stretch that is skipped. The stretches are on the song's own timeline, like timelinePosition.
+        const double songSeconds = current->info.durationSeconds;
+        std::vector<SkipRegion> skipRegions;
+        std::vector<std::pair<long, long>> regionFrames;  // the same, in frames: [first, last)
+        std::uint64_t skipGeneration = 0;
+        long totalFrames = 0;                 // the end of the music, in frames (0: length unknown)
+        long simpleFadeFrames = std::lround(settings.crossfadeSeconds * sampleRate);
+        const long fullFadeFrames = simpleFadeFrames;
+        auto loadSkipRegions = [&]() {
+            skipRegions.clear();
+            regionFrames.clear();
+            double musicEnd = songSeconds;
+            simpleFadeFrames = fullFadeFrames;
+            if (settings.skip) {
+                skipGeneration = settings.skip->generation();
+                skipRegions = normalizeSkipRegions(settings.skip->get(current->path), songSeconds);
+                if (!skipRegions.empty()) {
+                    musicEnd = effectiveEdges(skipRegions, songSeconds).endSeconds;
+                    // A plain crossfade must not run over a stretch in the middle either.
+                    const OutgoingFit fit =
+                        fitOutgoingEnd(skipRegions, musicEnd, settings.crossfadeSeconds + 0.5, 0.2);
+                    musicEnd = fit.endSeconds;
+                    if (fit.fadeCapSeconds < settings.crossfadeSeconds) {
+                        simpleFadeFrames = std::lround(std::max(0.0, fit.fadeCapSeconds) * sampleRate);
+                    }
+                    for (const SkipRegion& r : skipRegions) {
+                        regionFrames.emplace_back(std::lround(r.startSeconds * sampleRate),
+                                                  std::lround(r.endSeconds * sampleRate));
+                    }
+                }
+            }
+            totalFrames = std::lround(musicEnd * sampleRate);
+        };
+        loadSkipRegions();
 
         std::unique_ptr<TrackSlot> next;
         std::optional<TrackAnalysis> nextAnalysis;
@@ -860,6 +904,7 @@ void AudioEngine::playQueue() {
         long plannedTriggerFrame = 0;
         long plannedFadeFrames = 0;
         long plannedSkipFrames = 0;
+        bool plannedEntryFromSkip = false;  // the entry point is after a skipped stretch (not just a first beat)
 
         std::vector<float> outgoingFrame(static_cast<std::size_t>(channelCount_));
         std::vector<float> incomingFrame(static_cast<std::size_t>(channelCount_));
@@ -932,7 +977,32 @@ void AudioEngine::playQueue() {
                 return;
             }
 
-            const TransitionPlan plan = planTransition(*currentAnalysis, *upcomingAnalysis, settings.options);
+            // Plan on the music that is left: the fade-out belongs at the end of this song's MUSIC and the next
+            // song is entered at the start of ITS music (see setSkipRegistry), so a removed stretch is never
+            // part of the transition.
+            TransitionOptions options = settings.options;
+            TrackAnalysis outgoingView = *currentAnalysis;
+            TrackAnalysis incomingView = *upcomingAnalysis;
+            double incomingEntrySeconds = 0.0;
+            if (!skipRegions.empty()) {
+                const double window = options.maxCrossfadeSeconds + 2.5;
+                const OutgoingFit fit = fitOutgoingEnd(skipRegions, totalFrames > 0 ? static_cast<double>(totalFrames) / sampleRate : 0.0,
+                                                       window, options.minCrossfadeSeconds);
+                outgoingView = analysisForOutgoing(*currentAnalysis, fit.endSeconds);
+                options.maxCrossfadeSeconds = std::min(options.maxCrossfadeSeconds, fit.fadeCapSeconds);
+                options.minCrossfadeSeconds = std::min(options.minCrossfadeSeconds, options.maxCrossfadeSeconds);
+                options.preferredCrossfadeSeconds = std::min(options.preferredCrossfadeSeconds, options.maxCrossfadeSeconds);
+            }
+            if (settings.skip) {
+                const auto upcomingRegions =
+                    normalizeSkipRegions(settings.skip->get(*upcoming), upcomingAnalysis->durationSeconds);
+                if (!upcomingRegions.empty()) {
+                    const double entry = effectiveEdges(upcomingRegions, upcomingAnalysis->durationSeconds).startSeconds;
+                    incomingEntrySeconds = fitIncomingStart(upcomingRegions, entry, options.maxCrossfadeSeconds + 2.5);
+                    incomingView = analysisForIncoming(*upcomingAnalysis, incomingEntrySeconds);
+                }
+            }
+            const TransitionPlan plan = planTransition(outgoingView, incomingView, options);
             const long trigger = std::lround(plan.crossfadeStartSeconds * sampleRate);
             if (trigger < timelinePosition) {
                 planGivenUp = true;  // analysis finished too late to use
@@ -944,7 +1014,8 @@ void AudioEngine::playQueue() {
             plannedPath = *upcoming;
             plannedTriggerFrame = trigger;
             plannedFadeFrames = std::lround(plan.crossfadeSeconds * sampleRate);
-            plannedSkipFrames = std::lround(plan.incomingStartSeconds * sampleRate);
+            plannedSkipFrames = std::lround(std::max(plan.incomingStartSeconds, incomingEntrySeconds) * sampleRate);
+            plannedEntryFromSkip = incomingEntrySeconds > 0.0;
             plannedIncomingRate = plan.incomingRate;
             log("Plan: " + plan.summary + " Fade " + describeSeconds(plan.crossfadeSeconds) + " from " +
                 describeSeconds(plan.crossfadeStartSeconds) + ", entering next track at " +
@@ -958,6 +1029,60 @@ void AudioEngine::playQueue() {
             if (controlRequested()) {
                 interrupted = true;
                 break;
+            }
+
+            // Stretches that arrived late (the service answered after the song began) are picked up here.
+            if (settings.skip && !triggered && (framesPlayed & 2047) == 0 &&
+                settings.skip->generation() != skipGeneration) {
+                loadSkipRegions();
+                if (planned) {
+                    planned = false;  // the edges may have moved: plan the boundary again
+                    planGivenUp = false;
+                }
+            }
+
+            // Not music: jump over it. The frames are read and thrown away (they are already decoded or being
+            // decoded ahead), and the position the listener sees is told about the jump. Not during a fade
+            // (a stretch is never inside one, see fitOutgoingEnd) and not while the speed is still easing
+            // back to the song's own after a tempo-matched entry (a few seconds; the jump follows).
+            if (!regionFrames.empty() && !next && !glideReader.active()) {
+                const long here = timelineOffsetFrames + framesPlayed;
+                long jumpTo = -1;
+                for (const auto& region : regionFrames) {
+                    if (here >= region.first && here < region.second) {
+                        jumpTo = region.second;
+                        break;
+                    }
+                }
+                if (jumpTo >= 0) {
+                    std::vector<float> thrownAway(static_cast<std::size_t>(channelCount_));
+                    long position = here;
+                    bool reached = true;
+                    while (position < jumpTo) {
+                        if (stopRequested_ || controlRequested()) {
+                            reached = false;
+                            break;
+                        }
+                        if (!popFrameOrFinished(current->buffer, thrownAway.data(), channelCount_, stopRequested_,
+                                                current->finished)) {
+                            reached = false;
+                            break;
+                        }
+                        ++framesPlayed;
+                        ++position;
+                    }
+                    if (reached) {
+                        log("Skipped a non-music stretch of " + current->path + " (" +
+                            describeSeconds(static_cast<double>(jumpTo - here) / sampleRate) + ").");
+                        addMarker(framesPushed_.load(), current->path, sampleRate, current->info.durationSeconds,
+                                  timelineOffsetFrames + framesPlayed, false);
+                        continue;  // look again from the new place (two stretches may follow each other)
+                    }
+                    if (stopRequested_ || controlRequested()) {
+                        continue;  // the loop head deals with it
+                    }
+                    break;  // the song ended inside the stretch
+                }
             }
 
             bool gotFrame = false;
@@ -1012,9 +1137,24 @@ void AudioEngine::playQueue() {
                     triggered = true;
 
                     if (const auto nextPath = popNextPath()) {
-                        next = startSlot(*nextPath);
-
                         const bool usePlan = planned && plannedPath == *nextPath;
+
+                        // Where in the next song it is entered: its first beat when the plan says so, and in any
+                        // case after a skipped stretch at its start. A far entry point is reached by seeking the
+                        // decoder, so the fade-out is not left waiting while a long intro is read and thrown away.
+                        long entryFrames = usePlan ? plannedSkipFrames : 0;
+                        bool entryFromSkip = usePlan && plannedEntryFromSkip;
+                        if (!usePlan && settings.skip) {
+                            const auto entryRegions = normalizeSkipRegions(settings.skip->get(*nextPath), 0.0);
+                            if (!entryRegions.empty()) {
+                                const double entry = effectiveEdges(entryRegions, 0.0).startSeconds;
+                                entryFrames = std::lround(
+                                    fitIncomingStart(entryRegions, entry, settings.crossfadeSeconds + 0.5) * sampleRate);
+                                entryFromSkip = entryFrames > 0;
+                            }
+                        }
+                        const bool seekToEntry = entryFromSkip && entryFrames >= std::lround(kSeekEntrySeconds * sampleRate);
+                        next = startSlot(*nextPath, seekToEntry ? static_cast<double>(entryFrames) / sampleRate : 0.0);
                         if (smart) {
                             if (planned && !usePlan) {
                                 log("The queue changed - using a plain crossfade.");
@@ -1026,7 +1166,7 @@ void AudioEngine::playQueue() {
                         }
 
                         fadeFrames = std::max(1L, usePlan ? plannedFadeFrames : simpleFadeFrames);
-                        skipFrames = usePlan ? plannedSkipFrames : 0;
+                        skipFrames = entryFrames;
                         crossfader_.start(static_cast<int>(fadeFrames));
 
                         if (!usePlan) {
@@ -1045,8 +1185,9 @@ void AudioEngine::playQueue() {
                             nextMarkerAdded = true;
                         }
 
-                        // Enter the incoming track on its first beat: discard its lead-in.
-                        for (long i = 0; i < skipFrames && !stopRequested_; ++i) {
+                        // Enter the incoming track on its first beat: discard its lead-in (unless the decoder
+                        // already started there).
+                        for (long i = 0; !seekToEntry && i < skipFrames && !stopRequested_; ++i) {
                             if (!popFrameOrFinished(next->buffer, incomingFrame.data(), channelCount_,
                                                     stopRequested_, next->finished)) {
                                 break;

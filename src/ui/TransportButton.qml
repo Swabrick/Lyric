@@ -12,6 +12,7 @@ Item {
     property bool filledIcon: false
     property color color: Theme.textPrimary
     property color discColor: "#594F49"
+    property bool ring: false       // `big` drawn as a dark disc with a light ring (the player screen)
     property bool active: false     // e.g. shuffle switched on
     signal clicked()
 
@@ -23,6 +24,8 @@ Item {
         anchors.fill: parent
         radius: width / 2
         color: root.big ? root.discColor : Qt.rgba(1, 1, 1, hover.hovered ? 0.1 : 0)
+        border.width: root.big && root.ring ? 2 : 0
+        border.color: Theme.textPrimary
         scale: root.big && hover.hovered ? 1.05 : 1
         Behavior on color { ColorAnimation { duration: Theme.hoverMs } }
         Behavior on scale { NumberAnimation { duration: Theme.hoverMs } }

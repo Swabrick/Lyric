@@ -20,6 +20,8 @@ struct FeedItem {
     QString subtitle;    ///< artist / channel / "Album - Artist"
     QString thumb;       ///< picture address (https)
     QString duration;    ///< "3:21" or ""
+    QString meta;        ///< video cards: "156K views - 6 days ago" (or "")
+    QString avatar;      ///< video cards: the channel's round picture (or "")
     bool explicitContent = false;  ///< carries YouTube Music's "E" badge
     bool playable() const { return !videoId.isEmpty(); }
     QVariantMap toVariant() const;
@@ -53,12 +55,21 @@ public:
     static QByteArray musicHomeRequest(const QString& language, const QString& country);
     static QByteArray youtubeHomeRequest(const QString& language, const QString& country);
     /// The body of a YouTube Music search (the "search" endpoint).
-    static QByteArray musicSearchRequest(const QString& query, const QString& language, const QString& country);
+    /// `params` is YouTube Music's search filter (e.g. songs only); empty searches everything.
+    static QByteArray musicSearchRequest(const QString& query, const QString& language, const QString& country,
+                                         const QString& params = QString());
+    /// A search of youtube.com itself, for videos (`params` is its "type: video" filter by default).
+    static QByteArray webSearchRequest(const QString& query, const QString& language, const QString& country,
+                                       const QString& params = QStringLiteral("EgIQAQ=="));
+    /// The search filter that makes YouTube Music answer with songs only.
+    static QString musicSongsFilter() { return QStringLiteral("EgWKAQIIAWoMEA4QChADEAQQCRAF"); }
     static QByteArray continuationRequest(const QString& clientName, const QString& clientVersion, const QString& language,
                                           const QString& country);
 
     static FeedPage parseMusicHome(const QJsonObject& response);
     static FeedPage parseMusicSearch(const QJsonObject& response);
+    /// Videos of a youtube.com search answer, in order, one section.
+    static FeedPage parseWebSearch(const QJsonObject& response);
     static FeedPage parseMusicContinuation(const QJsonObject& response);
     static FeedPage parseYoutubeHome(const QJsonObject& response);
 

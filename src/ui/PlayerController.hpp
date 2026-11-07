@@ -24,6 +24,7 @@
 #include "Lyric/core/ListeningLog.hpp"
 #include "Lyric/core/PlayHistory.hpp"
 #include "Lyric/core/QueueFeeder.hpp"
+#include "Lyric/core/SkipRegions.hpp"
 #include "Lyric/core/MediaMetadata.hpp"
 #include "Lyric/core/TrackAnalysisCache.hpp"
 
@@ -149,11 +150,19 @@ public:
     /// Supplies every library path, for autoplay and the whole-library deck.
     void setLibraryProvider(std::function<QStringList()> provider);
 
-    /// How many tracks are kept queued ahead of the audible one.
-    static constexpr std::size_t kLookahead = 6;
+    /// How many tracks are kept queued: the audible one plus at least 15 waiting behind it, so the "Up Next"
+    /// list always shows a full playlist and more is added on top of it as the list is played through.
+    static constexpr std::size_t kLookahead = 16;
 
     /// Direct access for tests and for wiring other engine controls (EQ, ...).
     lyric::core::AudioEngine& engine() { return *engine_; }
+
+    /// The non-music stretches of songs (see AudioEngine::setSkipRegistry). Whoever finds them for a song
+    /// (the online code, from SponsorBlock) records them here under the song's engine path.
+    std::shared_ptr<lyric::core::SkipRegistry> skipRegistry() const { return skipRegistry_; }
+
+    /// Records the stretches to leave out of the song at `address`, as seconds on its own timeline.
+    void setSkipRegions(const QString& address, const std::vector<lyric::core::SkipRegion>& regions);
 
 public slots:
     /// Plays these files (or every audio file inside these folders) now,
@@ -275,6 +284,7 @@ private:
     QString onlineLowFor_;  // the last song we already asked for more after
     QString deckSummary_;
     std::shared_ptr<lyric::core::TrackAnalysisCache> analysis_;
+    std::shared_ptr<lyric::core::SkipRegistry> skipRegistry_ = std::make_shared<lyric::core::SkipRegistry>();
     QTimer timer_;
 
     // Current track.

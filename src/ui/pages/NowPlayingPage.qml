@@ -11,6 +11,7 @@ Item {
     property var library
     property var settings                // SettingsController: "Looping visuals"
     property bool showLyrics: true
+    property bool showQueue: true       // the "Up Next" island on the right
     property bool blur: false           // soft artwork blur backdrop (Qt 6.5+, see ArtworkBlur.qml)
     property string visualizerStyle: "strip" // strip | bars | mirror
 
@@ -27,7 +28,7 @@ Item {
         // ---- The stage ----
         Panel {
             id: stage
-            width: parent.width - Theme.sidePanelWidth - Theme.gutter
+            width: root.showQueue ? parent.width - Theme.sidePanelWidth - Theme.gutter : parent.width
             height: parent.height
             clip: true
 
@@ -89,10 +90,33 @@ Item {
                 anchors.margins: 18
                 spacing: 8
                 visible: root.hasTrack
-                Chip {
-                    text: qsTr("Visual: %1").arg(root.visualizerStyle)
-                    selected: true
-                    onClicked: root.visualizerStyle = root.visualizerStyle === "strip" ? "bars" : (root.visualizerStyle === "bars" ? "mirror" : "strip")
+                // "Visual: strip": a dark outlined pill with a sparkle and a drop-down arrow; a click picks the next style.
+                Rectangle {
+                    implicitWidth: visualRow.width + 28
+                    implicitHeight: 36
+                    width: implicitWidth
+                    height: implicitHeight
+                    radius: 18
+                    color: visualHover.hovered ? Qt.rgba(1, 1, 1, 0.1) : Qt.rgba(0, 0, 0, 0.35)
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.28)
+                    Behavior on color { ColorAnimation { duration: Theme.hoverMs } }
+                    Row {
+                        id: visualRow
+                        anchors.centerIn: parent
+                        spacing: 8
+                        Icon { anchors.verticalCenter: parent.verticalCenter; name: "sparkle"; size: 16; color: Theme.textPrimary }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Visual: %1").arg(root.visualizerStyle)
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 13
+                        }
+                        Icon { anchors.verticalCenter: parent.verticalCenter; name: "chevronDown"; size: 14; color: Theme.textSecondary }
+                    }
+                    HoverHandler { id: visualHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: root.visualizerStyle = root.visualizerStyle === "strip" ? "bars" : (root.visualizerStyle === "bars" ? "mirror" : "strip") }
                 }
                 Chip {
                     visible: root.player.lyrics.hasLyrics
@@ -203,24 +227,44 @@ Item {
                             iconSize: 27
                             icon: root.player && root.player.playing ? "pause" : "play"
                             filledIcon: true
+                            ring: true
+                            discColor: Qt.rgba(0.05, 0.06, 0.08, 0.55)
                             onClicked: root.player.togglePlay()
                         }
                         TransportButton { anchors.verticalCenter: parent.verticalCenter; size: 40; icon: "next"; filledIcon: true; onClicked: root.player.next() }
                         ModeButton { anchors.verticalCenter: parent.verticalCenter; player: root.player; kind: "repeat"; size: 40 }
                     }
                     VolumeSlider {
-                        anchors.right: parent.right
+                        anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 130
+                        width: 150
                         value: root.player ? root.player.volume : 1
                         onMoved: (v) => root.player.volume = v
                     }
-                    TransportButton {
-                        anchors.left: parent.left
+                    Row {
+                        anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        icon: "more"
-                        filledIcon: true
-                        onClicked: App.openTrackMenu(root.player.currentPath, 28, stage.height - 200)
+                        spacing: 6
+                        TransportButton {
+                            size: 38
+                            iconSize: 20
+                            icon: "more"
+                            filledIcon: true
+                            onClicked: App.openTrackMenu(root.player.currentPath, stage.width - 260, stage.height - 200)
+                        }
+                        TransportButton {
+                            size: 38
+                            iconSize: 20
+                            icon: "queue"
+                            active: root.showQueue
+                            onClicked: root.showQueue = !root.showQueue
+                        }
+                        TransportButton {
+                            size: 38
+                            iconSize: 20
+                            icon: "fullscreen"
+                            onClicked: App.host.toggleFullscreen()
+                        }
                     }
                 }
             }
@@ -228,6 +272,7 @@ Item {
 
         // ---- Up Next ----
         SidePanel {
+            visible: root.showQueue
             width: Theme.sidePanelWidth
             height: parent.height
             title: qsTr("Up Next")

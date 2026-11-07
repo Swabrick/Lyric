@@ -23,6 +23,7 @@ add_library(lyric_core STATIC
     TrackAnalyzer.cpp
     TrackAnalysisCache.cpp
     TransitionPlanner.cpp
+    SkipRegions.cpp
     AudioEngine.cpp
     Sha256.cpp
     TrackIdentity.cpp

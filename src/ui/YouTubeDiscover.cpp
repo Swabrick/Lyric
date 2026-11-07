@@ -124,6 +124,98 @@ void YouTubeController::searchOnline(const QString& query, int maxItems, std::fu
     });
 }
 
+void YouTubeController::searchMedia(const QString& query, const QString& mode, int maxItems, std::function<void(QList<FeedItem>)> done) {
+    const QString trimmed = query.trimmed();
+    const bool videos = mode == QLatin1String("video");
+    const QString key = (videos ? QStringLiteral("video|") : QStringLiteral("music|")) + trimmed.toLower();
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const auto cached = searchCache_.constFind(key);
+    if (cached != searchCache_.constEnd() && now - cached->first < kSearchCacheSeconds) {
+        done(cached->second);
+        return;
+    }
+    auto finish = [this, key, done](QList<FeedItem> items) {
+        if (!items.isEmpty()) searchCache_[key] = {QDateTime::currentSecsSinceEpoch(), items};
+        done(items);
+    };
+
+    // The last resort for both modes: yt-dlp's own search. Its answers are plain videos; in the music search they
+    // are still played as audio only (the Discover screen never opens the video screen from the music search).
+    auto viaYtDlp = [this, trimmed, maxItems, finish, videos](QString) {
+        runFlat(QStringLiteral("ytsearch%1:").arg(maxItems) + trimmed, maxItems, QStringLiteral("video"),
+                [finish, videos](QList<FeedItem> flat, QString) {
+                    if (!videos) {
+                        for (FeedItem& item : flat) {
+                            if (item.kind == QLatin1String("video")) item.kind = QStringLiteral("song");  // heard, not watched
+                        }
+                    }
+                    finish(flat);
+                });
+    };
+
+    if (videos) {
+        QNetworkReply* reply = post(QStringLiteral("https://www.youtube.com"),
+                                    YtFeed::webSearchRequest(trimmed, languageCode(), regionCode()),
+                                    QStringLiteral("/youtubei/v1/search?prettyPrint=false"),
+                                    QString::fromLatin1(YtFeed::kWebClientName), QString::fromLatin1(YtFeed::kWebClientVersion));
+        connect(reply, &QNetworkReply::finished, this, [this, reply, finish, viaYtDlp] {
+            reply->deleteLater();
+            QList<FeedItem> items;
+            if (reply->error() == QNetworkReply::NoError) {
+                const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+                if (doc.isObject()) {
+                    for (const FeedSection& s : YtFeed::parseWebSearch(doc.object()).sections) items << s.items;
+                }
+            }
+            if (!items.isEmpty()) finish(items);
+            else viaYtDlp(QString());
+        });
+        return;
+    }
+
+    // Music: ask for songs only, then for everything and keep what is not a plain video, then yt-dlp.
+    auto parse = [](QNetworkReply* reply, bool songsOnly) {
+        QList<FeedItem> items;
+        if (reply->error() != QNetworkReply::NoError) return items;
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject()) return items;
+        QList<FeedSection> sections = YtFeed::parseMusicSearch(doc.object()).sections;
+        std::stable_sort(sections.begin(), sections.end(), [](const FeedSection& a, const FeedSection& b) { return sectionRank(a.title) < sectionRank(b.title); });
+        QSet<QString> seen;
+        for (const FeedSection& s : sections) {
+            for (const FeedItem& item : s.items) {
+                if (item.kind == QLatin1String("video")) continue;                  // audio only: no video results
+                if (songsOnly && item.kind != QLatin1String("song")) continue;
+                if (seen.contains(keyOf(item))) continue;
+                seen.insert(keyOf(item));
+                items << item;
+            }
+        }
+        return items;
+    };
+    auto askMusic = [this](const QString& text, const QString& params) {
+        return post(QString::fromLatin1(kMusicHost), YtFeed::musicSearchRequest(text, languageCode(), regionCode(), params),
+                    QStringLiteral("/youtubei/v1/search?prettyPrint=false"), QString::fromLatin1(YtFeed::kMusicClientName),
+                    QString::fromLatin1(YtFeed::kMusicClientVersion));
+    };
+    QNetworkReply* first = askMusic(trimmed, YtFeed::musicSongsFilter());
+    connect(first, &QNetworkReply::finished, this, [this, first, trimmed, finish, viaYtDlp, parse, askMusic] {
+        first->deleteLater();
+        const QList<FeedItem> songs = parse(first, true);
+        if (!songs.isEmpty()) {
+            finish(songs);
+            return;
+        }
+        QNetworkReply* second = askMusic(trimmed, QString());
+        connect(second, &QNetworkReply::finished, this, [second, finish, viaYtDlp, parse] {
+            second->deleteLater();
+            const QList<FeedItem> any = parse(second, false);
+            if (!any.isEmpty()) finish(any);
+            else viaYtDlp(QString());
+        });
+    });
+}
+
 // ---------------------------------------------------------------- shelves
 
 QVariantList YouTubeController::pickForShelf(const QList<FeedItem>& items, const lyric::core::SectionPlan& plan) const {

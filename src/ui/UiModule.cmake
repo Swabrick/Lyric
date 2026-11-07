@@ -80,6 +80,15 @@ set(LYRIC_UI_QML
     DiscoverCard.qml
     ModeButton.qml
     QueueRow.qml
+    ShimmerBlock.qml
+    VideoGrid.qml
+    SkeletonRows.qml
+    VideoCard.qml
+    ShelfHeader.qml
+    QuickPicksGrid.qml
+    ArtistRow.qml
+    ShelfRow.qml
+    SearchDropdown.qml
 )
 # The artwork blur needs QtQuick.Effects (MultiEffect), which exists from Qt 6.5; on older Qt the file is left out
 # and the QML falls back to the plain glow (see GlassController::blurAvailable).

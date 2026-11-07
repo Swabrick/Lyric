@@ -99,6 +99,8 @@ QVariantMap FeedItem::toVariant() const {
     m[QStringLiteral("subtitle")] = subtitle;
     m[QStringLiteral("thumb")] = thumb;
     m[QStringLiteral("duration")] = duration;
+    m[QStringLiteral("meta")] = meta;
+    m[QStringLiteral("avatar")] = avatar;
     m[QStringLiteral("explicit")] = explicitContent;
     m[QStringLiteral("playable")] = playable();
     return m;
@@ -146,12 +148,25 @@ QByteArray YtFeed::musicHomeRequest(const QString& language, const QString& coun
     return QJsonDocument(body).toJson(QJsonDocument::Compact);
 }
 
-QByteArray YtFeed::musicSearchRequest(const QString& query, const QString& language, const QString& country) {
+QByteArray YtFeed::musicSearchRequest(const QString& query, const QString& language, const QString& country,
+                                      const QString& params) {
     QJsonObject client{{"clientName", QString::fromLatin1(kMusicClientName)},
                        {"clientVersion", QString::fromLatin1(kMusicClientVersion)},
                        {"hl", language},
                        {"gl", country}};
     QJsonObject body{{"context", QJsonObject{{"client", client}}}, {"query", query}};
+    if (!params.isEmpty()) body.insert(QStringLiteral("params"), params);
+    return QJsonDocument(body).toJson(QJsonDocument::Compact);
+}
+
+QByteArray YtFeed::webSearchRequest(const QString& query, const QString& language, const QString& country,
+                                    const QString& params) {
+    QJsonObject client{{"clientName", QString::fromLatin1(kWebClientName)},
+                       {"clientVersion", QString::fromLatin1(kWebClientVersion)},
+                       {"hl", language},
+                       {"gl", country}};
+    QJsonObject body{{"context", QJsonObject{{"client", client}}}, {"query", query}};
+    if (!params.isEmpty()) body.insert(QStringLiteral("params"), params);
     return QJsonDocument(body).toJson(QJsonDocument::Compact);
 }
 
@@ -193,6 +208,13 @@ std::optional<FeedItem> YtFeed::itemFromRenderer(const QString& name, const QJso
         subtitle = fixed(textOf(r.contains(QLatin1String("longBylineText")) ? r.value(QLatin1String("longBylineText")) : r.value(QLatin1String("ownerText"))));
         item.duration = fixed(textOf(r.value(QLatin1String("lengthText"))));
         if (item.duration.isEmpty()) item.duration = fixed(textOf(findFirst(r, QStringLiteral("thumbnailOverlayTimeStatusRenderer")).toObject().value(QLatin1String("text"))));
+        // "156K views" and "6 days ago", and the channel's round picture, for the video cards.
+        const QString views = fixed(textOf(r.contains(QLatin1String("shortViewCountText")) ? r.value(QLatin1String("shortViewCountText")) : r.value(QLatin1String("viewCountText"))));
+        const QString age = fixed(textOf(r.value(QLatin1String("publishedTimeText"))));
+        item.meta = (!views.isEmpty() && !age.isEmpty()) ? views + QStringLiteral(" \u2022 ") + age : views + age;
+        const QJsonValue owner = r.contains(QLatin1String("channelThumbnailSupportedRenderers")) ? r.value(QLatin1String("channelThumbnailSupportedRenderers")) : r.value(QLatin1String("channelThumbnail"));
+        QString avatar = bestThumb(owner);
+        if (avatar.startsWith(QLatin1String("http"))) item.avatar = avatar;
     } else {
         return std::nullopt;
     }
@@ -328,6 +350,24 @@ FeedPage YtFeed::parseMusicSearch(const QJsonObject& response) {
         const QString key = !item->videoId.isEmpty() ? item->videoId : item->title + QLatin1Char('|') + item->subtitle;
         if (seen.contains(key)) continue;
         seen.insert(key);
+        section.items.append(*item);
+    }
+    if (!section.items.isEmpty()) page.sections.append(section);
+    return page;
+}
+
+FeedPage YtFeed::parseWebSearch(const QJsonObject& response) {
+    FeedPage page;
+    QList<QJsonObject> renderers;
+    findAll(response, QStringLiteral("videoRenderer"), renderers);
+    FeedSection section;
+    section.source = QStringLiteral("youtube");
+    section.title = QObject::tr("Search results");
+    QSet<QString> seen;
+    for (const QJsonObject& renderer : renderers) {
+        const auto item = itemFromRenderer(QStringLiteral("videoRenderer"), renderer);
+        if (!item || item->videoId.isEmpty() || seen.contains(item->videoId)) continue;
+        seen.insert(item->videoId);
         section.items.append(*item);
     }
     if (!section.items.isEmpty()) page.sections.append(section);

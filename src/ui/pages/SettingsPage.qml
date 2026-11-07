@@ -393,6 +393,11 @@ PageFrame {
                     hint: qsTr("When an online list is about to end, add more songs like the last one (the service's song radio). Online listening never switches to your own library.")
                     ToggleSwitch { checked: page.youtube ? page.youtube.onlineAutoplay : true; onToggled: (on) => page.youtube.onlineAutoplay = on }
                 }
+                SettingsRow {
+                    label: qsTr("Skip non-music parts")
+                    hint: qsTr("Leave out spoken intros, sponsor reads and promotions in online songs, using the community-made SponsorBlock database. Transitions are timed on the song that is left, so a fade never plays over a skipped part.")
+                    ToggleSwitch { checked: page.youtube ? page.youtube.skipNonMusic : true; onToggled: (on) => page.youtube.skipNonMusic = on }
+                }
             }
             // ---- Transitions ----
             SettingsSection {

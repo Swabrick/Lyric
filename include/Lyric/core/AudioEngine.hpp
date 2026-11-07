@@ -5,6 +5,7 @@
 #include "Lyric/core/Equalizer.hpp"
 #include "Lyric/core/IAudioSink.hpp"
 #include "Lyric/core/RingBuffer.hpp"
+#include "Lyric/core/SkipRegions.hpp"
 #include "Lyric/core/TrackAnalysisCache.hpp"
 #include "Lyric/core/TransitionPlanner.hpp"
 
@@ -172,6 +173,16 @@ public:
     /// ("Plan: 8B -> 9B ..."). Called on the engine thread; keep it quick.
     void setTransitionLogger(std::function<void(const std::string&)> logger);
 
+    /// Lets the engine leave out the stretches of songs that are not music (spoken intros, sponsor reads,
+    /// end cards). The registry says, per song path, which stretches those are, on the song's own timeline.
+    /// A song that starts with such a stretch is entered after it, one that ends with one is faded out
+    /// where the music ends, and one in the middle is jumped over. Smart transitions are planned on what
+    /// is left, so the fade-out begins at the last music and the next song's beat sync starts at ITS first
+    /// music: a removed stretch is never part of a transition. Without a registry (the default) nothing is
+    /// skipped. Takes effect from the next track that starts; stretches that arrive late for the song
+    /// already playing are honoured as long as playback has not reached them.
+    void setSkipRegistry(std::shared_ptr<SkipRegistry> registry);
+
     /// DEVELOPMENT AID until real seeking exists (Module 5): the first
     /// track of the next start() begins this many seconds in, so a
     /// transition can be heard without sitting through a whole song. The
@@ -321,6 +332,7 @@ private:
     std::function<void(const std::string&)> transitionLogger_;
     double firstTrackStartOffsetSeconds_ = 0.0;
     std::shared_ptr<TrackAnalysisCache> sharedAnalysisCache_;
+    std::shared_ptr<SkipRegistry> skipRegistry_;  // guarded by settingsMutex_
 
     // Plugin audio filters: built by setPluginFilters() on the caller's thread, picked up by the engine thread.
     struct PluginChain;

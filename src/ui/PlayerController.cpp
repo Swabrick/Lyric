@@ -63,6 +63,7 @@ PlayerController::PlayerController(std::unique_ptr<lyric::core::AudioEngine> eng
       queue_(new QueueModel(this)) {
     engine_->prepare(sampleRate, channels);
     engine_->setAnalysisCache(analysis_);  // Smart transitions and the info panel share one analysis
+    engine_->setSkipRegistry(skipRegistry_);
     installFeeder(std::make_unique<lyric::core::ContextDeck>(":memory:"));
 
     timer_.setTimerType(Qt::PreciseTimer);
@@ -470,6 +471,10 @@ void PlayerController::enqueueFiles(const QList<QUrl>& urls) {
     for (const std::string& path : paths) {
         engine_->enqueue(path);
     }
+}
+
+void PlayerController::setSkipRegions(const QString& address, const std::vector<lyric::core::SkipRegion>& regions) {
+    skipRegistry_->set(toEngine(address), regions);
 }
 
 void PlayerController::playOnline(const QStringList& addresses) {

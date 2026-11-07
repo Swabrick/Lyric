@@ -9,6 +9,8 @@ Rectangle {
     property string placeholder: qsTr("Search songs, artists, albums...")
     signal accepted()
     signal cleared()
+    signal navigate(int delta)   // Up / Down in the box (moves through the dropdown)
+    signal escaped()
 
     implicitHeight: Theme.searchHeight
     radius: height / 2
@@ -42,6 +44,11 @@ Rectangle {
         font.pixelSize: 13
         font.weight: Font.Medium
         onAccepted: root.accepted()
+        Keys.onPressed: (event) => {
+            if (event.key === Qt.Key_Down) { root.navigate(1); event.accepted = true }
+            else if (event.key === Qt.Key_Up) { root.navigate(-1); event.accepted = true }
+            else if (event.key === Qt.Key_Escape) { root.escaped(); event.accepted = true }
+        }
 
         Text {
             visible: !input.text.length

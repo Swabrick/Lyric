@@ -28,6 +28,7 @@
 #include <QUrlQuery>
 
 #include <algorithm>
+#include <cmath>
 
 namespace lyric::ui {
 
@@ -155,7 +156,7 @@ YouTubeController::YouTubeController(PlayerController* player, LibraryController
         }
         searching_ = true;
         emit searchChanged();
-        searchOnline(searchQuery_.trimmed(), 24,
+        searchMedia(searchQuery_.trimmed(), searchMode_, 24,
                 [this, serial](QList<FeedItem> items) {
                     if (serial != searchSerial_) return;  // a newer search replaced this one
                     searchResults_.clear();
@@ -197,6 +198,7 @@ YouTubeController::YouTubeController(PlayerController* player, LibraryController
         connect(player_, &PlayerController::onlineQueueLow, this, &YouTubeController::extendRadio);
     }
 
+    loadRecentSearches();
     loadCachedFeed();
     queryVersion();
 }
@@ -594,7 +596,7 @@ void YouTubeController::search(const QString& query) {
     }
     // A recent result is shown immediately instead of waiting for the debounce timer.
     // The normal request path still refreshes expired entries in the background on the next query.
-    const QString cacheKey = query.trimmed().toLower();
+    const QString cacheKey = searchKey(query);
     const auto cached = searchCache_.constFind(cacheKey);
     if (cached != searchCache_.constEnd() && QDateTime::currentSecsSinceEpoch() - cached->first < 15 * 60) {
         searchTimer_.stop();
@@ -609,6 +611,91 @@ void YouTubeController::search(const QString& query) {
     searching_ = true;
     emit searchChanged();
     searchTimer_.start();
+}
+
+namespace {
+QString recentKeyOf(const QVariantMap& item) {
+    for (const char* field : {"videoId", "browseId", "playlistId"}) {
+        const QString v = item.value(QLatin1String(field)).toString();
+        if (!v.isEmpty()) return v;
+    }
+    return item.value(QStringLiteral("title")).toString();
+}
+}  // namespace
+
+void YouTubeController::loadRecentSearches() {
+    recentSearches_.clear();
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(store_.getString("recentSearches")));
+    for (const QJsonValue& v : doc.array()) {
+        const QVariantMap item = v.toObject().toVariantMap();
+        if (!item.value(QStringLiteral("title")).toString().isEmpty()) recentSearches_ << item;
+    }
+}
+
+void YouTubeController::saveRecentSearches() {
+    QJsonArray array;
+    for (const QVariant& v : recentSearches_) array.append(QJsonObject::fromVariantMap(v.toMap()));
+    store_.setString("recentSearches", QJsonDocument(array).toJson(QJsonDocument::Compact).toStdString());
+    store_.save();
+}
+
+void YouTubeController::rememberSearch(const QVariantMap& item) {
+    const QString key = recentKeyOf(item);
+    if (key.isEmpty()) return;
+    QVariantMap kept;  // only what the list shows and what is needed to play it again
+    for (const char* field : {"kind", "videoId", "playlistId", "browseId", "title", "subtitle", "thumb", "duration", "explicit", "playable", "meta", "avatar"}) {
+        if (item.contains(QLatin1String(field))) kept.insert(QLatin1String(field), item.value(QLatin1String(field)));
+    }
+    for (int i = recentSearches_.size() - 1; i >= 0; --i) {
+        if (recentKeyOf(recentSearches_[i].toMap()) == key) recentSearches_.removeAt(i);
+    }
+    recentSearches_.prepend(kept);
+    while (recentSearches_.size() > 8) recentSearches_.removeLast();
+    saveRecentSearches();
+    emit recentSearchesChanged();
+}
+
+void YouTubeController::forgetSearch(const QString& key) {
+    for (int i = recentSearches_.size() - 1; i >= 0; --i) {
+        if (recentKeyOf(recentSearches_[i].toMap()) == key) recentSearches_.removeAt(i);
+    }
+    saveRecentSearches();
+    emit recentSearchesChanged();
+}
+
+void YouTubeController::clearRecentSearches() {
+    recentSearches_.clear();
+    saveRecentSearches();
+    emit recentSearchesChanged();
+}
+
+QString YouTubeController::searchKey(const QString& query) const {
+    return searchMode_ + QLatin1Char('|') + query.trimmed().toLower();
+}
+
+void YouTubeController::setSearchMode(const QString& mode) {
+    const QString wanted = mode == QLatin1String("video") ? QStringLiteral("video") : QStringLiteral("music");
+    if (wanted == searchMode_) return;
+    searchMode_ = wanted;
+    ++searchSerial_;  // an answer still on its way belongs to the other mode
+    if (searchQuery_.trimmed().isEmpty()) {
+        emit searchChanged();
+        return;
+    }
+    // The box holds a search: show the answer for the new mode (at once when it was asked before).
+    searchResults_.clear();
+    const auto cached = searchCache_.constFind(searchKey(searchQuery_));
+    if (cached != searchCache_.constEnd() && QDateTime::currentSecsSinceEpoch() - cached->first < 15 * 60) {
+        searchTimer_.stop();
+        for (const FeedItem& item : cached->second) {
+            if (!player_ || player_->allowExplicit() || !item.explicitContent) searchResults_ << item.toVariant();
+        }
+        searching_ = false;
+    } else {
+        searching_ = true;
+        searchTimer_.start();
+    }
+    emit searchChanged();
 }
 
 // ============================================================================ playing
@@ -629,6 +716,7 @@ QVariantMap YouTubeController::describe(const QVariantMap& item) {
                                    collectionOpen_ ? collectionTitle_ : QString(), parseDuration(item.value(QStringLiteral("duration")).toString()));
     thumbFor_[address] = item.value(QStringLiteral("thumb")).toString();
     player_->markExplicit(address, item.value(QStringLiteral("explicit")).toBool());
+    fetchSkipSegments(id, parseDuration(item.value(QStringLiteral("duration")).toString()));
     if (!item.value(QStringLiteral("genre")).toString().isEmpty()) {
         player_->setGenreHint(address, item.value(QStringLiteral("genre")).toString());
     }
@@ -789,6 +877,7 @@ void YouTubeController::hint(const QString& videoId) {
     if (hinted_.contains(videoId)) return;
     hinted_.insert(videoId);
     if (hinted_.size() > 200) hinted_.clear();
+    fetchSkipSegments(videoId, 0.0);
     prefetch({videoId});
 }
 
@@ -816,6 +905,71 @@ void YouTubeController::setOnlineAutoplay(bool on) {
     store_.setBool("onlineAutoplay", on);
     store_.save();
     emit toolsChanged();
+}
+
+void YouTubeController::setSkipNonMusic(bool on) {
+    if (on == skipNonMusic()) return;
+    store_.setBool("skipNonMusic", on);
+    store_.save();
+    if (!on && player_) player_->skipRegistry()->clear();  // what was found is no longer applied
+    skipRequested_.clear();                                // switched on again: look songs up afresh
+    emit toolsChanged();
+}
+
+// Non-music stretches come from SponsorBlock's public, community-made database. Only the first four hex
+// characters of the video id's SHA-256 are sent (the service's privacy-preserving lookup); the answer lists
+// every video with that prefix and the one wanted is picked out here.
+void YouTubeController::fetchSkipSegments(const QString& videoId, double knownSeconds) {
+    if (!player_ || videoId.isEmpty() || !skipNonMusic() || !online_) return;
+    if (skipRequested_.contains(videoId)) return;
+    skipRequested_.insert(videoId);
+    if (skipRequested_.size() > 2000) { skipRequested_.clear(); skipRequested_.insert(videoId); }
+
+    const QString prefix = QString::fromLatin1(QCryptographicHash::hash(videoId.toUtf8(), QCryptographicHash::Sha256).toHex().left(4));
+    QUrl url(QStringLiteral("https://sponsor.ajay.app/api/skipSegments/") + prefix);
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("categories"), QStringLiteral("[\"music_offtopic\",\"sponsor\",\"selfpromo\"]"));
+    query.addQueryItem(QStringLiteral("actionTypes"), QStringLiteral("[\"skip\"]"));
+    query.addQueryItem(QStringLiteral("service"), QStringLiteral("YouTube"));
+    url.setQuery(query);
+
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setTransferTimeout(8000);
+    request.setRawHeader("User-Agent", "Lyric (music player)");
+    QNetworkReply* reply = network_.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, videoId, knownSeconds] {
+        reply->deleteLater();
+        if (!player_) return;
+        const QString address = YtResolver::uriFor(videoId);
+        const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (http == 404) {  // nothing is reported for any video with this prefix: nothing to skip
+            player_->setSkipRegions(address, {});
+            return;
+        }
+        if (reply->error() != QNetworkReply::NoError) {
+            skipRequested_.remove(videoId);  // try again the next time this song comes up
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        std::vector<lyric::core::SkipRegion> regions;
+        for (const QJsonValue& entry : doc.array()) {
+            const QJsonObject video = entry.toObject();
+            if (video.value(QStringLiteral("videoID")).toString() != videoId) continue;
+            for (const QJsonValue& value : video.value(QStringLiteral("segments")).toArray()) {
+                const QJsonObject segment = value.toObject();
+                const QJsonArray span = segment.value(QStringLiteral("segment")).toArray();
+                if (span.size() != 2) continue;
+                if (segment.value(QStringLiteral("votes")).toInt(0) < 0) continue;       // the community voted it down
+                if (segment.value(QStringLiteral("actionType")).toString(QStringLiteral("skip")) != QLatin1String("skip")) continue;
+                // A report made for a different cut of the video (another length) would point at the wrong place.
+                const double reported = segment.value(QStringLiteral("videoDuration")).toDouble(0.0);
+                if (reported > 0.0 && knownSeconds > 0.0 && std::abs(reported - knownSeconds) > std::max(3.0, knownSeconds * 0.02)) continue;
+                regions.push_back({span.at(0).toDouble(), span.at(1).toDouble()});
+            }
+        }
+        player_->setSkipRegions(address, regions);
+    });
 }
 
 // "More like this": when the online list is about to end, YouTube Music's radio for the last song

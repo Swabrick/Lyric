@@ -158,7 +158,7 @@ void YouTubeController::searchMedia(const QString& query, const QString& mode, i
                                     YtFeed::webSearchRequest(trimmed, languageCode(), regionCode()),
                                     QStringLiteral("/youtubei/v1/search?prettyPrint=false"),
                                     QString::fromLatin1(YtFeed::kWebClientName), QString::fromLatin1(YtFeed::kWebClientVersion));
-        connect(reply, &QNetworkReply::finished, this, [this, reply, finish, viaYtDlp] {
+        connect(reply, &QNetworkReply::finished, this, [reply, finish, viaYtDlp] {
             reply->deleteLater();
             QList<FeedItem> items;
             if (reply->error() == QNetworkReply::NoError) {

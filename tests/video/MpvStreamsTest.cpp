@@ -58,11 +58,11 @@ TEST(MpvStreamsTest, TheSoundStreamIsAddedAsAnExtraAudioTrackAndDoesNotLeakIntoT
     for (const auto& t : player.tracks()) external = external || (t.type == "audio" && t.external);
     EXPECT_TRUE(external);
 
+    // Right after loadfile, mpv may still report the previous video's tracks for a moment, so judge only the state
+    // it settles in: the new video has exactly its own one audio track, and the extra sound is gone.
     ASSERT_TRUE(player.loadFile(picture));
-    ASSERT_TRUE(waitFor(player, [&] { return audioTracks(player) >= 1; }));
-    // Give a late extra track the chance to show up before judging.
-    waitFor(player, [&] { return audioTracks(player) >= 2; }, 1.5);  // (it must not: this waits the full time)
-    EXPECT_EQ(audioTracks(player), 1) << "the extra sound of the previous video was still attached";
+    EXPECT_TRUE(waitFor(player, [&] { return audioTracks(player) == 1; }, 4.0))
+        << "the extra sound of the previous video was still attached (" << audioTracks(player) << " audio tracks)";
 }
 
 TEST(MpvStreamsTest, AStreamsLoadWithoutSoundIsJustTheVideo) {

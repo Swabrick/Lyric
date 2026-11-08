@@ -907,6 +907,103 @@ void YouTubeController::setOnlineAutoplay(bool on) {
     emit toolsChanged();
 }
 
+// ---------------------------------------------------------------- video streams
+
+namespace {
+// "https://www.youtube.com/watch?v=ID", "https://youtu.be/ID", ".../shorts/ID" -> ID (empty if it is none of these).
+QString youtubeIdOf(const QString& address) {
+    const QUrl url(address);
+    const QString host = url.host().toLower();
+    QString id;
+    if (host == QLatin1String("youtu.be")) {
+        id = url.path().mid(1);
+    } else if (host.endsWith(QLatin1String("youtube.com"))) {
+        if (url.path() == QLatin1String("/watch")) id = QUrlQuery(url).queryItemValue(QStringLiteral("v"));
+        else if (url.path().startsWith(QLatin1String("/shorts/"))) id = url.path().mid(8);
+    }
+    static const QRegularExpression valid(QStringLiteral("^[A-Za-z0-9_-]{11}$"));
+    return valid.match(id).hasMatch() ? id : QString();
+}
+constexpr qint64 kStreamLifetimeSeconds = 80 * 60;  // YouTube's links last hours; this stays well inside
+}  // namespace
+
+void YouTubeController::warmVideo(const QString& videoId) {
+    if (videoId.isEmpty() || !online_) return;
+    const auto it = streams_.constFind(videoId);
+    if (it != streams_.constEnd() && it->expiresAt > QDateTime::currentSecsSinceEpoch()) return;
+    requestStreams(videoId);
+}
+
+void YouTubeController::resolveVideoStreams(const QString& url, StreamsDone done) {
+    const QString id = youtubeIdOf(url);
+    if (id.isEmpty()) {
+        done(false, QString(), QString(), QString());
+        return;
+    }
+    const auto it = streams_.constFind(id);
+    if (it != streams_.constEnd() && it->expiresAt > QDateTime::currentSecsSinceEpoch()) {
+        done(true, it->video, it->audio, it->userAgent);
+        return;
+    }
+    streamWaiters_.insert(id, std::move(done));
+    requestStreams(id);
+}
+
+void YouTubeController::requestStreams(const QString& videoId) {
+    if (streamsPending_.contains(videoId)) return;
+    YtWorkerPool* pool = resolver_->workers();
+    if (!pool || !helperAllowed_ || pool->state() == YtWorkerPool::State::Unavailable) {
+        finishStreams(videoId, std::nullopt);  // no helper: the video player looks the address up itself
+        return;
+    }
+    streamsPending_.insert(videoId);
+    QPointer<YouTubeController> self(this);
+    flatPool_.start([self, pool, videoId] {
+        QString err;
+        bool failed = false;
+        const auto info = pool->resolveStreams(videoId, 30000, &err, &failed);
+        if (!self) return;
+        QMetaObject::invokeMethod(self.data(), [self, videoId, info] {
+            if (!self) return;
+            self->streamsPending_.remove(videoId);
+            self->finishStreams(videoId, info);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void YouTubeController::finishStreams(const QString& videoId, const std::optional<QJsonObject>& info) {
+    StreamSet set;
+    bool ok = false;
+    if (info) {
+        const QJsonArray formats = info->value(QStringLiteral("requested_formats")).toArray();
+        QJsonObject picture, sound;
+        for (const QJsonValue& v : formats) {
+            const QJsonObject f = v.toObject();
+            if (f.value(QStringLiteral("url")).toString().isEmpty()) continue;
+            const QString vcodec = f.value(QStringLiteral("vcodec")).toString();
+            if (vcodec.isEmpty() || vcodec == QLatin1String("none")) { if (sound.isEmpty()) sound = f; }
+            else if (picture.isEmpty()) picture = f;
+        }
+        if (picture.isEmpty() && formats.isEmpty() && !info->value(QStringLiteral("url")).toString().isEmpty()) picture = *info;  // one stream carries both
+        if (!picture.isEmpty() && (formats.isEmpty() || !sound.isEmpty())) {
+            set.video = picture.value(QStringLiteral("url")).toString();
+            set.audio = sound.value(QStringLiteral("url")).toString();
+            set.userAgent = picture.value(QStringLiteral("http_headers")).toObject().value(QStringLiteral("User-Agent")).toString();
+            set.expiresAt = QDateTime::currentSecsSinceEpoch() + kStreamLifetimeSeconds;
+            ok = !set.video.isEmpty();
+        }
+    }
+    if (ok) {
+        if (streams_.size() > 40) streams_.clear();
+        streams_.insert(videoId, set);
+    }
+    const QList<StreamsDone> waiting = streamWaiters_.values(videoId);
+    streamWaiters_.remove(videoId);
+    for (const StreamsDone& done : waiting) {
+        done(ok, set.video, set.audio, set.userAgent);
+    }
+}
+
 void YouTubeController::setSkipNonMusic(bool on) {
     if (on == skipNonMusic()) return;
     store_.setBool("skipNonMusic", on);

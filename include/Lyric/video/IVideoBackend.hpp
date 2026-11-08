@@ -36,6 +36,14 @@ public:
     /// `windowHandle` is the native window the picture is drawn into.
     virtual bool initialize(void* windowHandle) = 0;
     virtual bool loadFile(const std::string& path) = 0;
+    /// Loads a video whose picture and sound are two separate streams (how YouTube serves 1080p): `video` is
+    /// played and `audio` is added as its sound; `userAgent` is what the server expects (empty: the default).
+    /// The default plays `video` alone, which is right for a stream that carries both.
+    virtual bool loadStreams(const std::string& video, const std::string& audio, const std::string& userAgent) {
+        (void)audio;
+        (void)userAgent;
+        return loadFile(video);
+    }
     virtual void stop() = 0;
     virtual void play() = 0;
     virtual void pause() = 0;

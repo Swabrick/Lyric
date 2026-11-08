@@ -60,6 +60,10 @@ public:
     /// (try another way) apart from "YouTube said no" (the video is unavailable).
     std::optional<QJsonObject> resolve(const QString& videoId, int timeoutMs, QString* error, bool* workerFailed);
 
+    /// The picture and the sound of a video as separate streams (`requested_formats`), best H.264 + AAC up to 1080p.
+    /// Same rules as resolve().
+    std::optional<QJsonObject> resolveStreams(const QString& videoId, int timeoutMs, QString* error, bool* workerFailed);
+
     /// A listing the way `yt-dlp --flat-playlist -J TARGET` gives it (search results, a playlist, a channel), without
     /// starting yt-dlp for it. `count` limits the entries.
     std::optional<QJsonObject> flat(const QString& target, int count, int timeoutMs, QString* error, bool* workerFailed);

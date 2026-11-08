@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <vector>
 
 namespace lyric::video {
 
@@ -13,6 +14,8 @@ struct MpvPlayer::Impl {
     mpv_handle* handle = nullptr;
     bool ended = false;
     std::string error;
+    bool streamsLoaded = false;      // the options of the last loadStreams() are still set
+    std::string defaultUserAgent;
 };
 
 namespace {
@@ -117,6 +120,26 @@ bool MpvPlayer::initialize(void* windowHandle) {
     mpv_set_option_string(impl_->handle, "cursor-autohide", "no");
     mpv_set_option_string(impl_->handle, "keep-open", "no");
 
+    // Fast start and steady playback of online video. Everything here can be overridden by setInitOption().
+    //  * a big read-ahead cache, and no waiting for it to fill before the picture starts
+    mpv_set_option_string(impl_->handle, "cache", "yes");
+    mpv_set_option_string(impl_->handle, "cache-pause-initial", "no");
+    mpv_set_option_string(impl_->handle, "demuxer-max-bytes", "96MiB");
+    mpv_set_option_string(impl_->handle, "demuxer-max-back-bytes", "24MiB");
+    mpv_set_option_string(impl_->handle, "demuxer-readahead-secs", "30");
+    //  * give up on a dead connection sooner, and pick up again where it stopped
+    mpv_set_option_string(impl_->handle, "network-timeout", "12");
+    mpv_set_option_string(impl_->handle, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=4");
+    //  * do not look around the folder for subtitle / sound files that belong to a video (slow on a network drive)
+    mpv_set_option_string(impl_->handle, "sub-auto", "no");
+    mpv_set_option_string(impl_->handle, "audio-file-auto", "no");
+    //  * a picture that is late is dropped rather than slowing the sound down
+    mpv_set_option_string(impl_->handle, "framedrop", "vo");
+    //  * when mpv has to look a YouTube address up itself: H.264 + AAC up to 1080p first (the graphics chip decodes
+    //    it, so playback starts fast and stays smooth), then anything up to 1080p, then the best single stream
+    mpv_set_option_string(impl_->handle, "ytdl-format",
+                          "bv*[height<=1080][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=1080]+ba/b[height<=1080]/b");
+
     for (const auto& [name, value] : initOptions_) {
         mpv_set_option_string(impl_->handle, name.c_str(), value.c_str());
     }
@@ -136,11 +159,56 @@ bool MpvPlayer::initialize(void* windowHandle) {
     return true;
 }
 
+namespace {
+
+// Sets the list option "audio-files" (the extra sound files of the next video) to exactly `files`.
+void setAudioFiles(mpv_handle* h, const std::vector<std::string>& files) {
+    std::vector<mpv_node> items(files.size());
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        items[i].format = MPV_FORMAT_STRING;
+        items[i].u.string = const_cast<char*>(files[i].c_str());
+    }
+    mpv_node_list list{};
+    list.num = static_cast<int>(items.size());
+    list.values = items.empty() ? nullptr : items.data();
+    mpv_node node{};
+    node.format = MPV_FORMAT_NODE_ARRAY;
+    node.u.list = &list;
+    mpv_set_property(h, "audio-files", MPV_FORMAT_NODE, &node);
+}
+
+} // namespace
+
 bool MpvPlayer::loadFile(const std::string& path) {
     impl_->ended = false;
     impl_->error.clear();
+    if (impl_->handle && impl_->streamsLoaded) {
+        // The extra sound and the server's user agent belonged to the previous (streamed) video only.
+        setAudioFiles(impl_->handle, {});
+        mpv_set_property_string(impl_->handle, "user-agent", impl_->defaultUserAgent.c_str());
+        impl_->streamsLoaded = false;
+    }
     const char* args[] = {"loadfile", path.c_str(), nullptr};
     return impl_->handle && mpv_command(impl_->handle, args) >= 0;
+}
+
+bool MpvPlayer::loadStreams(const std::string& video, const std::string& audio, const std::string& userAgent) {
+    if (!impl_->handle) {
+        return false;
+    }
+    if (!impl_->streamsLoaded) {
+        impl_->defaultUserAgent = stringProperty(impl_->handle, "user-agent");
+    }
+    impl_->ended = false;
+    impl_->error.clear();
+    // Options set before "loadfile" apply to it; loadFile() puts them back for the next, ordinary video.
+    setAudioFiles(impl_->handle, audio.empty() ? std::vector<std::string>{} : std::vector<std::string>{audio});
+    if (!userAgent.empty()) {
+        mpv_set_property_string(impl_->handle, "user-agent", userAgent.c_str());
+    }
+    impl_->streamsLoaded = true;
+    const char* args[] = {"loadfile", video.c_str(), nullptr};
+    return mpv_command(impl_->handle, args) >= 0;
 }
 
 void MpvPlayer::stop() {

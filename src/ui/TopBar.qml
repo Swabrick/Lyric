@@ -21,9 +21,29 @@ Item {
     property bool dropdownSearching: false
     property var dropdownResults: []
     property var dropdownRecents: []
-    property bool dismissed: false      // closed by Escape or by choosing something; reopens when typing again
+    property bool dismissed: false      // closed by Escape, an outside click or a choice; reopens on a click or when typing
     readonly property bool dropdownOpen: dropdownEnabled && mode === "search" && search.inputFocused && !dismissed
-    onSearchTextChanged: dismissed = false
+
+    // The search the user asked for with Enter (or by clicking a suggestion): the Discover page shows results only
+    // for this. Typing something else (or clearing the box) cancels it. Picking a result from the drop-down never sets it.
+    property string committedText: ""
+    onSearchTextChanged: {
+        dismissed = false
+        if (committedText !== "" && searchText.trim() !== committedText)
+            committedText = ""
+    }
+
+    // Asks for the search: the drop-down closes, the text stays, and the page shows the results.
+    function commit(text) {
+        committedText = String(text).trim()
+        dismissed = true
+    }
+    // Closes the drop-down and empties the search box (a click outside, Escape, or a result was chosen).
+    function closeSearch() {
+        committedText = ""
+        search.reset()
+        dismissed = true
+    }
 
     signal backClicked()
     signal searchAccepted()
@@ -45,12 +65,13 @@ Item {
         x: Math.round((root.width - width) / 2)
         y: 13
         width: Math.max(220, Math.min(root.searchMaxWidth, root.width - 2 * 190))
-        onActiveFocusChanged: if (inputFocused) root.dismissed = false
+        onInputFocusedChanged: if (inputFocused) root.dismissed = false
+        onClicked: root.dismissed = false
         onNavigate: (delta) => { if (root.dropdownOpen) dropdown.move(delta) }
-        onEscaped: root.dismissed = true
+        onEscaped: root.closeSearch()
         onAccepted: {
             if (root.dropdownOpen && dropdown.chooseCurrent()) return
-            root.dismissed = true
+            root.commit(search.text)
             root.searchAccepted()
         }
     }
@@ -66,8 +87,10 @@ Item {
         searching: root.dropdownSearching
         results: root.dropdownResults
         recents: root.dropdownRecents
-        onItemChosen: (item) => { root.dismissed = true; root.itemChosen(item) }
-        onSuggestionChosen: (text) => { search.text = text; root.dismissed = true; root.searchAccepted() }
+        // A result picked in the drop-down is played / opened; the box is emptied and the page stays as it was.
+        onItemChosen: (item) => { root.itemChosen(item); root.closeSearch() }
+        // A suggestion is a search: the text stays and the page shows its results.
+        onSuggestionChosen: (text) => { search.text = text; root.commit(text); root.searchAccepted() }
         onItemQueued: (item) => root.itemQueued(item)
         onRecentRemoved: (item) => root.recentRemoved(item)
         onRecentsCleared: root.recentsCleared()

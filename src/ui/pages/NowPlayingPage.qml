@@ -16,6 +16,12 @@ Item {
     property string visualizerStyle: "strip" // strip | bars | mirror
 
     readonly property bool hasTrack: player ? player.hasTrack : false
+    // The song is chosen but its picture / name are still on their way: the stage shows shimmering placeholders
+    // instead of empty space.
+    readonly property bool titleLoading: hasTrack && player && player.title === ""
+    readonly property bool artLoading: hasTrack && player
+        && ((player.coverUrl.toString().length > 0 && backdrop.status !== Image.Ready && backdrop.status !== Image.Error)
+            || titleLoading)
     readonly property bool hasPalette: player ? player.hasPalette : false
     readonly property color tint: hasPalette ? player.palette[0] : "#B9774A"
     property color shownTint: tint
@@ -51,6 +57,12 @@ Item {
                 cache: false
                 opacity: status === Image.Ready ? (root.blur ? 0.0 : 0.85) : 0
                 Behavior on opacity { NumberAnimation { duration: 400 } }
+            }
+            ShimmerBlock {
+                anchors.fill: parent
+                radius: Theme.panelRadius
+                opacity: 0.5
+                visible: root.artLoading
             }
             // With Qt 6.5+ the artwork is shown as a soft blur instead of a hard crop.
             Loader {
@@ -174,6 +186,7 @@ Item {
 
                 Text {
                     width: parent.width
+                    visible: !root.titleLoading
                     text: root.player ? root.player.title : ""
                     elide: Text.ElideRight
                     color: Theme.textPrimary
@@ -183,12 +196,26 @@ Item {
                 }
                 Text {
                     width: parent.width
+                    visible: !root.titleLoading
                     topPadding: 4
                     text: root.player ? root.player.artist : ""
                     elide: Text.ElideRight
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily
                     font.pixelSize: 15
+                }
+                // The name and the artist, while they are still being looked up.
+                Item {
+                    visible: root.titleLoading
+                    width: parent.width
+                    height: 36
+                    ShimmerBlock { y: 4; width: Math.min(parent.width, 380); height: 26; radius: 9 }
+                }
+                Item {
+                    visible: root.titleLoading
+                    width: parent.width
+                    height: 25
+                    ShimmerBlock { y: 6; width: Math.min(parent.width, 200); height: 15; radius: 7 }
                 }
                 Item { width: 1; height: 14 }
                 SeekBar {

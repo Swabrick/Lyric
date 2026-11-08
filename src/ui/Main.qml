@@ -79,7 +79,7 @@ Window {
         if (target === "video")
             pageBeforeVideo = onNowPlaying ? pageBeforeNowPlaying : page
         // The search box belongs to the screen it was typed on: a new screen starts unfiltered.
-        topBar.searchText = ""
+        topBar.closeSearch()
         if (library)
             library.clearFilters()
         page = target
@@ -182,6 +182,26 @@ Window {
         onAddPlaylistClicked: window.newPlaylist("")
     }
 
+    // While the search drop-down is open, a press anywhere outside it closes it (and empties the box). The press is
+    // not swallowed: whatever was pressed still gets it.
+    MouseArea {
+        anchors.fill: parent
+        z: 30
+        enabled: topBar.dropdownOpen
+        visible: enabled
+        acceptedButtons: Qt.AllButtons
+        onPressed: (mouse) => { topBar.closeSearch(); mouse.accepted = false }
+    }
+
+    // What is typed on Discover is searched live; the drop-down shows the answer.
+    Connections {
+        target: topBar
+        function onSearchTextChanged() {
+            if (window.page === "discover" && window.youtube)
+                window.youtube.search(topBar.searchText)
+        }
+    }
+
     TopBar {
         id: topBar
         objectName: "topBar"
@@ -202,7 +222,7 @@ Window {
         dropdownRecents: window.youtube ? window.youtube.recentSearches : []
         onBackClicked: window.closeNowPlaying()
         onSettingsClicked: window.navigate("settings")
-        onProfileClicked: window.editProfile()
+        onProfileClicked: { topBar.closeSearch(); window.editProfile() }
         onItemChosen: (item) => discoverPage.pick(item)
         onItemQueued: (item) => { if (window.youtube) window.youtube.addToQueue(item) }
         onRecentRemoved: (item) => {
@@ -229,7 +249,7 @@ Window {
             Behavior on opacity { NumberAnimation { duration: Theme.pageFadeMs } }
         }
 
-        PageSlot { name: "discover"; DiscoverPage { id: discoverPage; objectName: "discoverPage"; anchors.fill: parent; library: window.library; player: window.player; youtube: window.youtube; video: window.video; query: topBar.searchText; onSearchRequested: (text) => topBar.searchText = text } }
+        PageSlot { name: "discover"; DiscoverPage { id: discoverPage; objectName: "discoverPage"; anchors.fill: parent; library: window.library; player: window.player; youtube: window.youtube; video: window.video; query: topBar.committedText; onSearchRequested: (text) => { topBar.searchText = text; topBar.commit(text) } } }
         PageSlot { name: "home"; HomePage { id: homePage; objectName: "homePage"; anchors.fill: parent; player: window.player; library: window.library; series: window.series; query: topBar.searchText } }
         PageSlot { name: "library"; LibraryPage { id: libraryPage; objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player; series: window.series; video: window.video; query: topBar.searchText } }
         PageSlot { name: "downloads"; DownloadsPage { anchors.fill: parent; youtube: window.youtube } }

@@ -4,6 +4,7 @@
 #include "Lyric/video/PlaybackStateStore.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -40,6 +41,10 @@ public:
 
     /// Loads `path`. Returns false if the backend refused it.
     bool open(const std::string& path, std::int64_t nowMs);
+    /// Like open(), for a video that is played from separate picture and sound streams (see
+    /// IVideoBackend::loadStreams). `path` is still the video's own address (what resume remembers it by).
+    bool openStreams(const std::string& path, const std::string& video, const std::string& audio,
+                     const std::string& userAgent, std::int64_t nowMs);
     /// Saves the state and unloads.
     void close();
 
@@ -65,6 +70,7 @@ public:
     static std::optional<double> resumePointFor(const PlaybackState& state, const Options& options);
 
 private:
+    bool begin(const std::string& path, std::int64_t nowMs, const std::function<bool()>& load);
     void applySavedState(std::int64_t nowMs);
     bool shouldResume(const PlaybackState& state) const;
 

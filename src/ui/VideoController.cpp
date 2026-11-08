@@ -177,12 +177,33 @@ void VideoController::startFile(const QString& path) {
     duration_ = 0.0;
     tickCount_ = 0;
 
+    const quint64 serial = ++openSerial_;
     if (!backendReady_) {
         pendingPath_ = path;  // waits for the picture's window
         emit stateChanged();
         return;
     }
-    if (!session_->open(utf8(path), nowMs())) {
+    const bool online = path.startsWith(QLatin1String("http")) &&
+                        (path.contains(QLatin1String("youtube.com/")) || path.contains(QLatin1String("youtu.be/")));
+    if (streamResolver_ && online) {
+        // A YouTube address: find the direct streams first (about a second, instant when it was looked up while the
+        // pointer rested on the card), rather than leaving it to the player (several seconds).
+        emit stateChanged();
+        streamResolver_(path, [this, path, serial](bool ok, QString video, QString audio, QString userAgent) {
+            if (serial != openSerial_ || currentPath_ != path) {
+                return;  // another video was chosen (or this one closed) in the meantime
+            }
+            launch(path, ok ? video : QString(), audio, userAgent);
+        });
+        return;
+    }
+    launch(path, QString(), QString(), QString());
+}
+
+void VideoController::launch(const QString& path, const QString& video, const QString& audio, const QString& userAgent) {
+    const bool direct = !video.isEmpty();
+    if (!(direct ? session_->openStreams(utf8(path), utf8(video), utf8(audio), utf8(userAgent), nowMs())
+                 : session_->open(utf8(path), nowMs()))) {
         error_ = tr("Could not open %1").arg(QFileInfo(path).fileName());
         emit message(error_);
         emit stateChanged();
@@ -200,6 +221,7 @@ void VideoController::startFile(const QString& path) {
 }
 
 void VideoController::close() {
+    ++openSerial_;
     pendingPath_.clear();
     if (session_ && session_->active()) {
         session_->close();

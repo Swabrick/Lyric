@@ -35,15 +35,11 @@ Rectangle {
         width: 38
         height: 38
 
-        Rectangle { anchors.fill: parent; radius: Theme.thumbRadius; color: "#1B1718" }
-        Icon { anchors.centerIn: parent; name: "note"; size: 16; color: Theme.accent; opacity: 0.5; visible: art.status !== Image.Ready }
-        Image {
-            id: art
+        Cover {
             anchors.fill: parent
-            source: row.model.cover.toString().length > 0 ? row.model.cover + "?round=16" : ""
-            sourceSize: Qt.size(76, 76)
-            asynchronous: true
-            cache: false
+            round: 16
+            tint: "#2A2425"
+            source: row.model.cover
         }
     }
 

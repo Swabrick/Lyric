@@ -1,8 +1,9 @@
 import QtQuick
 
 // Album / artist / playlist artwork with rounded corners (done by the image
-// provider, as a percentage of the short side: 50 = a circle) and a tinted
-// placeholder while there is no picture.
+// provider, as a percentage of the short side: 50 = a circle). While the picture is on its way it shows a
+// shimmering placeholder (never an empty box); a tinted icon placeholder stays only when there is no picture,
+// or it could not be loaded.
 Item {
     id: root
 
@@ -10,11 +11,16 @@ Item {
     property int round: 8
     property string icon: "note"
     property color tint: "#3A2F2B"
+    // Set when the picture is known to be coming although there is no address for it yet.
+    property bool waiting: false
+
+    readonly property bool loading: waiting
+        || (root.source.toString().length > 0 && img.status !== Image.Ready && img.status !== Image.Error)
 
     Rectangle {
         anchors.fill: parent
         radius: root.round / 100 * Math.min(width, height)
-        visible: img.status !== Image.Ready
+        visible: img.status !== Image.Ready && !root.loading
         gradient: Gradient {
             GradientStop { position: 0; color: Qt.lighter(root.tint, 1.15) }
             GradientStop { position: 1; color: Qt.darker(root.tint, 1.7) }
@@ -26,6 +32,12 @@ Item {
             color: Theme.accent
             opacity: 0.5
         }
+    }
+
+    ShimmerBlock {
+        anchors.fill: parent
+        radius: root.round / 100 * Math.min(width, height)
+        visible: root.loading && img.status !== Image.Ready
     }
 
     Image {

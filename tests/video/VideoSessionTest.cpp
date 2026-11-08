@@ -27,6 +27,35 @@ PlaybackState saved(const std::string& path, double pos, double dur = 1000.0) {
 
 } // namespace
 
+TEST(VideoSessionTest, AVideoFromSeparateStreamsLoadsBothAndIsRememberedByItsOwnAddress) {
+    Rig r;
+    VideoSession session(r.backend, &r.store);
+    ASSERT_TRUE(session.openStreams("https://www.youtube.com/watch?v=abc", "https://v/video", "https://v/audio", "UA/1.0", 0));
+    ASSERT_EQ(r.backend.streamLoads.size(), 1u);
+    EXPECT_EQ(r.backend.streamLoads[0].video, "https://v/video");
+    EXPECT_EQ(r.backend.streamLoads[0].audio, "https://v/audio");
+    EXPECT_EQ(r.backend.streamLoads[0].userAgent, "UA/1.0");
+    EXPECT_EQ(session.path(), "https://www.youtube.com/watch?v=abc") << "resume is keyed by the video's own address, not by a temporary link";
+}
+
+TEST(VideoSessionTest, AVideoFromStreamsResumesWhereItStopped) {
+    Rig r;
+    r.store.save(saved("https://www.youtube.com/watch?v=abc", 421.0));
+    VideoSession session(r.backend, &r.store);
+    ASSERT_TRUE(session.openStreams("https://www.youtube.com/watch?v=abc", "https://v/video", "https://v/audio", "", 0));
+    session.tick(100);
+    ASSERT_EQ(r.backend.seeks.size(), 1u);
+    EXPECT_DOUBLE_EQ(r.backend.seeks[0].first, 421.0);
+}
+
+TEST(VideoSessionTest, AStreamsLoadTheBackendRefusesFails) {
+    Rig r;
+    r.backend.refuseLoads = true;
+    VideoSession session(r.backend, &r.store);
+    EXPECT_FALSE(session.openStreams("x", "v", "a", "", 0));
+    EXPECT_FALSE(session.active());
+}
+
 TEST(VideoSessionTest, OpeningAnUnseenFileStartsFromTheBeginning) {
     Rig r;
     VideoSession session(r.backend, &r.store);

@@ -80,7 +80,9 @@ set(LYRIC_UI_QML
     DiscoverCard.qml
     ModeButton.qml
     QueueRow.qml
+    ShimmerClock.qml
     ShimmerBlock.qml
+    FeedSkeleton.qml
     VideoGrid.qml
     SkeletonRows.qml
     VideoCard.qml
@@ -122,7 +124,7 @@ set_source_files_properties("${_app_icon}" PROPERTIES QT_RESOURCE_ALIAS "lyric-i
 list(APPEND _resources "${_app_icon}")
 
 # Theme and Icons are singletons: one shared instance, used as `Theme.accent`.
-set_source_files_properties("${LYRIC_UI_DIR}/Theme.qml" "${LYRIC_UI_DIR}/Icons.qml" "${LYRIC_UI_DIR}/Format.qml" "${LYRIC_UI_DIR}/App.qml"
+set_source_files_properties("${LYRIC_UI_DIR}/Theme.qml" "${LYRIC_UI_DIR}/Icons.qml" "${LYRIC_UI_DIR}/Format.qml" "${LYRIC_UI_DIR}/App.qml" "${LYRIC_UI_DIR}/ShimmerClock.qml"
     PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 

@@ -37,6 +37,7 @@ public:
 
     bool initialize(void* windowHandle) override;
     bool loadFile(const std::string& path) override;
+    bool loadStreams(const std::string& video, const std::string& audio, const std::string& userAgent) override;
     void stop() override;
     void play() override;
     void pause() override;

@@ -125,6 +125,11 @@ int main(int argc, char* argv[]) {
     // stream registry as "yt://<video id>"; the decoder looks addresses up there.
     lyric::ui::YouTubeController youtube(&player, &library, &series, QDir(dataDir).filePath(QStringLiteral("youtube.ini")),
                                          QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    // A video chosen from Discover starts from its streams as found by the yt-dlp helper (about a second, or already
+    // done while the pointer rested on the card), not from the video player's own slow look-up of the address.
+    video.setStreamResolver([&youtube](const QString& url, lyric::ui::VideoController::StreamsDone done) {
+        youtube.resolveVideoStreams(url, std::move(done));
+    });
     plugins.streams().registerScheme("yt", [resolver = youtube.sharedResolver()](const std::string& uri) { return resolver->open(uri); });
     lyric::core::AudioDecoder::setStreamRegistry(&plugins.streams());
 

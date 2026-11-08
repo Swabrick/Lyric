@@ -13,7 +13,7 @@ PageFrame {
     property var youtube
     property var video
     // What the search box holds; here it searches online music.
-    property string query: ""
+    property string query: ""     // the committed search (see TopBar.committedText); empty: show the feed
     readonly property string searchHint: mode === "music" ? qsTr("Search songs, artists, albums...") : qsTr("Search videos...")
 
     property string mode: "forYou"   // forYou | music
@@ -23,16 +23,16 @@ PageFrame {
 
     readonly property bool searchActive: query.trim().length > 0
     readonly property bool collectionOpen: youtube ? youtube.collectionOpen : false
+    readonly property bool feedEmpty: mode === "music" ? shelves.length === 0 : forYouGrid.videos.length === 0
     readonly property var shelves: !youtube ? [] : (mode === "music" ? youtube.musicShelves : youtube.forYou)
 
     title: collectionOpen ? "" : qsTr("Discover")
 
     // ---- Search the box feeds ----
-    onQueryChanged: if (youtube && visible) youtube.search(query)
+    // `query` is only the search that was asked for with Enter (or a suggestion); what is merely typed is searched by the
+    // window and shown in the search box's drop-down, and this page stays as it is.
     onVisibleChanged: {
-        if (!youtube) return
-        if (visible) youtube.search(query)
-        else youtube.search("")
+        if (youtube && !visible) youtube.search("")
     }
     // Initial feed load has one owner. Previously both visibility and completion paths
     // could trigger a refresh during startup, causing the page to rebuild repeatedly.
@@ -261,10 +261,17 @@ PageFrame {
             anchors.top: resultsTitle.bottom
             anchors.topMargin: 10
             width: parent.width
-            visible: page.youtube && page.youtube.searching && page.youtube.searchResults.length === 0
+            visible: page.mode === "music" && page.youtube && page.youtube.searching && page.youtube.searchResults.length === 0
             rows: 7
             rowHeight: 64
             artSize: 48
+        }
+        FeedSkeleton {
+            anchors.top: resultsTitle.bottom
+            anchors.topMargin: 14
+            width: parent.width
+            mode: "video"
+            visible: page.mode !== "music" && page.youtube && page.youtube.searching && page.youtube.searchResults.length === 0
         }
         ListView {
             anchors.top: resultsTitle.bottom
@@ -306,7 +313,7 @@ PageFrame {
                 width: parent.width
                 videos: page.mode !== "music" && page.youtube ? page.youtube.searchResults : []
                 onActivated: (item) => page.pick(item)
-                onHinted: (item) => { if (item.videoId) page.youtube.hint(item.videoId) }
+                onHinted: (item) => { if (item.videoId) page.youtube.warmVideo(item.videoId) }   // a video: look its streams up now
                 onMenuRequested: (item, x, y) => page.menuFor(item, x, y)
             }
         }
@@ -390,20 +397,27 @@ PageFrame {
             visible: page.mode !== "music"
             videos: page.mode !== "music" ? page.forYouVideos() : []
             onActivated: (item) => page.activate(item)
-            onHinted: (item) => { if (item.videoId) page.youtube.hint(item.videoId) }
+            onHinted: (item) => { if (item.videoId) page.youtube.warmVideo(item.videoId) }   // a video: look its streams up now
             onMenuRequested: (item, x, y) => page.menuFor(item, x, y)
+        }
+
+        // While the feed is on its way: the same layout, as shimmering placeholders.
+        FeedSkeleton {
+            width: parent.width
+            mode: page.mode === "music" ? "music" : "video"
+            visible: page.feedEmpty && page.youtube && page.youtube.loading
         }
 
         Item {
             width: parent.width
             y: 40
             height: 220
-            visible: (page.mode === "music" ? page.shelves.length === 0 : forYouGrid.videos.length === 0)
+            visible: page.feedEmpty && !(page.youtube && page.youtube.loading)
             EmptyState {
                 anchors.centerIn: parent
                 icon: "discover"
-                title: page.youtube && page.youtube.loading ? qsTr("Loading...") : qsTr("Nothing to show yet")
-                message: page.youtube && page.youtube.loading ? "" : qsTr("Check the internet connection, then press Refresh.")
+                title: qsTr("Nothing to show yet")
+                message: qsTr("Check the internet connection, then press Refresh.")
             }
         }
     }

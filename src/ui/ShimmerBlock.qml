@@ -1,14 +1,24 @@
 import QtQuick
 
-// A grey placeholder shape with a soft highlight sweeping across it: the "loading" look.
-// `phase` (0..1) is shared by every block of one skeleton so they sweep together.
+// A grey placeholder shape with a soft highlight sweeping across it: the "loading" look. Every block
+// follows the shared ShimmerClock, so all the placeholders on the screen sweep together.
 Rectangle {
     id: root
 
-    property real phase: 0
+    readonly property real phase: ShimmerClock.phase
 
     color: Qt.rgba(1, 1, 1, 0.075)
     clip: true
+
+    // The clock runs only while a block is shown.
+    property bool counted: false
+    function syncClock() {
+        if (visible && !counted) { counted = true; ShimmerClock.users += 1 }
+        else if (!visible && counted) { counted = false; ShimmerClock.users -= 1 }
+    }
+    onVisibleChanged: syncClock()
+    Component.onCompleted: syncClock()
+    Component.onDestruction: if (counted) ShimmerClock.users -= 1
 
     Rectangle {
         width: parent.width * 0.7

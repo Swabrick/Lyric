@@ -32,6 +32,15 @@ bool VideoSession::shouldResume(const PlaybackState& state) const {
 }
 
 bool VideoSession::open(const std::string& path, std::int64_t nowMs) {
+    return begin(path, nowMs, [&] { return backend_.loadFile(path); });
+}
+
+bool VideoSession::openStreams(const std::string& path, const std::string& video, const std::string& audio,
+                               const std::string& userAgent, std::int64_t nowMs) {
+    return begin(path, nowMs, [&] { return backend_.loadStreams(video, audio, userAgent); });
+}
+
+bool VideoSession::begin(const std::string& path, std::int64_t nowMs, const std::function<bool()>& load) {
     if (active()) {
         saveNow();
     }
@@ -46,7 +55,7 @@ bool VideoSession::open(const std::string& path, std::int64_t nowMs) {
     finished_ = false;
     tracksApplied_ = false;
 
-    if (!backend_.loadFile(path)) {
+    if (!load()) {
         return false;
     }
     path_ = path;

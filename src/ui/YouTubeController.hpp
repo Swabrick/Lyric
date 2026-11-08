@@ -13,6 +13,8 @@
 #include <QObject>
 #include <QPointer>
 #include <QHash>
+#include <QMultiHash>
+#include <optional>
 #include <QSet>
 #include <QThreadPool>
 #include <QTimer>
@@ -265,10 +267,32 @@ private:
 
     // online listening
     void extendRadio(const QString& lastAddress);
+public:
+    /// Starts looking a video's picture and sound streams up now (called when the pointer rests on a video card),
+    /// so that by the time it is clicked the answer is usually there and the video starts at once.
+    Q_INVOKABLE void warmVideo(const QString& videoId);
+    using StreamsDone = std::function<void(bool ok, QString video, QString audio, QString userAgent)>;
+    /// The direct picture and sound streams of a YouTube address (instant when `warmVideo` got there first).
+    /// `ok` is false when they could not be found; the caller then lets the video player look the address up itself.
+    void resolveVideoStreams(const QString& url, StreamsDone done);
+
+private:
     /// Looks up the non-music stretches (spoken intros, sponsor reads, end cards) of an online song, once,
     /// and tells the player, which then leaves them out. `knownSeconds` is the length the feed gave (0: unknown).
     void fetchSkipSegments(const QString& videoId, double knownSeconds);
     QSet<QString> skipRequested_;
+
+    struct StreamSet {
+        QString video;
+        QString audio;
+        QString userAgent;
+        qint64 expiresAt = 0;   // seconds since the epoch
+    };
+    QHash<QString, StreamSet> streams_;            // by video id (GUI thread only)
+    QSet<QString> streamsPending_;
+    QMultiHash<QString, StreamsDone> streamWaiters_;
+    void requestStreams(const QString& videoId);
+    void finishStreams(const QString& videoId, const std::optional<QJsonObject>& info);
     void prefetch(const QStringList& videoIds);
     void prewarmFeed();
 

@@ -13,6 +13,15 @@ namespace lyric::testing {
 class FakeVideoBackend : public lyric::video::IVideoBackend {
 public:
     bool initialize(void*) override { return true; }
+    struct StreamLoad { std::string video, audio, userAgent; };
+    std::vector<StreamLoad> streamLoads;   // what loadStreams() was given
+    bool loadStreams(const std::string& video, const std::string& audio, const std::string& userAgent) override {
+        if (refuseLoads) {
+            return false;
+        }
+        streamLoads.push_back({video, audio, userAgent});
+        return loadFile(video);
+    }
     bool loadFile(const std::string& path) override {
         if (refuseLoads) {
             return false;

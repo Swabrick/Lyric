@@ -87,6 +87,13 @@ public:
     /// A nicer second line for a file (e.g. "Show - S01E05"), or "".
     void setSubtitleProvider(std::function<QString(const QString& path)> provider) { subtitleProvider_ = std::move(provider); }
 
+    /// Finds the direct picture and sound streams of a YouTube address, so the video starts at once instead of
+    /// waiting for the player to look the address up. `done(ok, video, audio, userAgent)` may be called at once
+    /// or later (always on the GUI thread); with ok == false the player is given the address itself, as before.
+    using StreamsDone = std::function<void(bool ok, QString video, QString audio, QString userAgent)>;
+    using StreamResolver = std::function<void(const QString& url, StreamsDone done)>;
+    void setStreamResolver(StreamResolver resolver) { streamResolver_ = std::move(resolver); }
+
     lyric::video::IVideoBackend& backend() { return *backend_; }
     /// Saved resume info for one file, for the Series screen: {position, duration, fraction}; empty map if none.
     Q_INVOKABLE QVariantMap resumeInfo(const QString& path) const;
@@ -141,6 +148,8 @@ signals:
 
 private:
     void startFile(const QString& path);
+    /// Hands the video to the player: from `video` + `audio` when given, else from `path` itself.
+    void launch(const QString& path, const QString& video, const QString& audio, const QString& userAgent);
     void startPending();
     void refreshTracks();
     void refreshInfo();
@@ -180,6 +189,8 @@ private:
 
     std::function<QString(const QString&)> nextProvider_;
     std::function<QString(const QString&)> subtitleProvider_;
+    StreamResolver streamResolver_;
+    quint64 openSerial_ = 0;   // changes with every video chosen, so a late answer for an earlier one is ignored
 };
 
 } // namespace lyric::ui

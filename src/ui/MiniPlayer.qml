@@ -19,23 +19,16 @@ Panel {
         width: Math.max(180, parent.width * 0.27)
         height: parent.height
 
-        Rectangle {
+        Cover {
             id: thumb
             anchors.verticalCenter: parent.verticalCenter
             width: 46
             height: 46
-            radius: Theme.thumbRadius
-            color: "#1B1718"
-            clip: true
-            Icon { anchors.centerIn: parent; name: "note"; size: 18; color: Theme.accent; opacity: 0.5; visible: art.status !== Image.Ready }
-            Image {
-                id: art
-                anchors.fill: parent
-                source: root.player && root.player.coverUrl.toString().length > 0 ? root.player.coverUrl + "?round=10" : ""
-                sourceSize: Qt.size(92, 92)
-                asynchronous: true
-                cache: false
-            }
+            round: 10
+            tint: "#2A2425"
+            // A track whose title is not known yet is still being looked up: its picture is on its way too.
+            waiting: root.player && root.player.hasTrack && root.player.title === ""
+            source: root.player && root.player.coverUrl.toString().length > 0 ? root.player.coverUrl : ""
         }
         Column {
             anchors.left: thumb.right

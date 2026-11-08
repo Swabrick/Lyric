@@ -412,6 +412,13 @@ std::optional<QJsonObject> YtWorkerPool::resolve(const QString& videoId, int tim
     }, timeoutMs, error, workerFailed);
 }
 
+std::optional<QJsonObject> YtWorkerPool::resolveStreams(const QString& videoId, int timeoutMs, QString* error, bool* workerFailed) {
+    return request([&](quint64 id) {
+        return QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("id"), static_cast<double>(id)}, {QStringLiteral("cmd"), QStringLiteral("streams")},
+                                                           {QStringLiteral("video"), videoId}}).toJson(QJsonDocument::Compact));
+    }, timeoutMs, error, workerFailed);
+}
+
 std::optional<QJsonObject> YtWorkerPool::flat(const QString& target, int count, int timeoutMs, QString* error, bool* workerFailed) {
     return request([&](quint64 id) {
         return QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("id"), static_cast<double>(id)}, {QStringLiteral("cmd"), QStringLiteral("flat")},

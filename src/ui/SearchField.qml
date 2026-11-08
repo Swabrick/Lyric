@@ -11,6 +11,7 @@ Rectangle {
     signal cleared()
     signal navigate(int delta)   // Up / Down in the box (moves through the dropdown)
     signal escaped()
+    signal clicked()             // the box was clicked (it may already have the focus)
 
     implicitHeight: Theme.searchHeight
     radius: height / 2
@@ -22,6 +23,13 @@ Rectangle {
     Behavior on border.color { ColorAnimation { duration: Theme.hoverMs } }
 
     function focusField() { input.forceActiveFocus() }
+    // Empties the box and takes the keyboard focus away from it.
+    function reset() {
+        input.text = ""
+        input.focus = false
+        if (input.activeFocus)
+            root.forceActiveFocus()
+    }
 
     Icon {
         x: 16
@@ -82,5 +90,5 @@ Rectangle {
         id: hover
         cursorShape: Qt.IBeamCursor
     }
-    TapHandler { onTapped: input.forceActiveFocus() }
+    TapHandler { onTapped: { input.forceActiveFocus(); root.clicked() } }
 }

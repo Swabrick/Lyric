@@ -13,6 +13,7 @@ PageFrame {
     property var youtube
     property var video
     // What the search box holds; here it searches online music.
+    property var pulse: null       // PulseController (C++)
     property string query: ""     // the committed search (see TopBar.committedText); empty: show the feed
     readonly property string searchHint: mode === "music" ? qsTr("Search songs, artists, albums...") : qsTr("Search videos...")
 
@@ -58,6 +59,8 @@ PageFrame {
             items.push({ text: qsTr("Play next"), icon: "next", run: () => page.youtube.playNext(item) })
             items.push({ text: qsTr("Add to queue"), icon: "queue", run: () => page.youtube.addToQueue(item) })
             items.push({ text: qsTr("Download..."), icon: "download", run: () => page.askDownload([item], item.title) })
+            if (page.pulse)
+                items.push({ text: qsTr("Not interested in this artist"), icon: "close", run: () => { page.pulse.notInterested(item); page.youtube.hideArtist(item) } })
         } else {
             items.push({ text: qsTr("Open"), icon: "folder", run: () => page.youtube.openCollection(item) })
         }

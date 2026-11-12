@@ -15,6 +15,7 @@
 #include "OsMediaIntegration.hpp"
 #include "PluginController.hpp"
 #include "YouTubeController.hpp"
+#include "PulseController.hpp"
 #include "Lyric/core/AudioDecoder.hpp"
 
 #include <QByteArray>
@@ -125,6 +126,12 @@ int main(int argc, char* argv[]) {
     // stream registry as "yt://<video id>"; the decoder looks addresses up there.
     lyric::ui::YouTubeController youtube(&player, &library, &series, QDir(dataDir).filePath(QStringLiteral("youtube.ini")),
                                          QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    // Lyric Pulse: learns from what is played (kept on this computer), de-duplicates recordings and chooses what the
+    // online radio plays next.
+    lyric::ui::PulseController pulse;
+    pulse.open(QDir(dataDir).filePath(QStringLiteral("pulse")));
+    pulse.attach(&player);
+    youtube.setPulse(&pulse);
     // A video chosen from Discover starts from its streams as found by the yt-dlp helper (about a second, or already
     // done while the pointer rested on the card), not from the video player's own slow look-up of the address.
     video.setStreamResolver([&youtube](const QString& url, lyric::ui::VideoController::StreamsDone done) {
@@ -165,6 +172,7 @@ int main(int argc, char* argv[]) {
                                  {QStringLiteral("media"), QVariant::fromValue(&media)},
                                  {QStringLiteral("plugins"), QVariant::fromValue(&plugins)},
                                  {QStringLiteral("youtube"), QVariant::fromValue(&youtube)},
+                                 {QStringLiteral("pulse"), QVariant::fromValue(&pulse)},
                                  {QStringLiteral("startOnline"), startOnline}});
 
     QObject::connect(

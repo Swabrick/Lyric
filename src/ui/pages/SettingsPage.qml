@@ -15,6 +15,7 @@ PageFrame {
     property var media
     property var plugins
     property var youtube
+    property var pulse
     property string category: "account"
     title: qsTr("Settings")
     hasSide: false
@@ -331,9 +332,19 @@ PageFrame {
                 spacing: 14
                 visible: page.category === "privacy"
 
-            SoonCard {
-                title: qsTr("Privacy")
-                text: qsTr("Controls for your listening history, what Lyric remembers and what leaves this computer will live here. Coming soon.")
+            SettingsSection {
+                title: qsTr("Lyric Pulse")
+                visible: page.pulse !== undefined && page.pulse !== null
+                SettingsRow {
+                    label: qsTr("Learn from what I play")
+                    hint: qsTr("Lyric remembers which songs you finish, skip or dislike, only on this computer, and uses that to choose better songs for Song Radio. Turn it off and nothing new is remembered.")
+                    ToggleSwitch { checked: page.pulse ? page.pulse.learning : true; onToggled: (on) => page.pulse.learning = on }
+                }
+                SettingsRow {
+                    label: page.pulse ? qsTr("%n listening event(s) remembered", "", page.pulse.rememberedEvents) : ""
+                    hint: qsTr("Clears everything Pulse has learned from your listening. Your library, playlists and downloads are not touched.")
+                    PillButton { text: qsTr("Clear"); icon: "close"; onClicked: page.pulse.clearLearning() }
+                }
             }
             }
 

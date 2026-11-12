@@ -751,6 +751,9 @@ void PlayerController::onTrackChanged(const std::string& newPath) {
     // What was heard of the song we are leaving (a skip counts for little, a full listen for a lot).
     if (logIndex_ != static_cast<std::size_t>(-1) && duration_ > 1.0) {
         log_.setFraction(logIndex_, position_ / duration_);
+        if (!currentPath_.empty() && newPath != currentPath_) {
+            emit songLeft(fromEngine(currentPath_), title_, artist_, genre_, std::clamp(position_ / duration_, 0.0, 1.0), bpm_, energy_);
+        }
     }
     if (!currentPath_.empty() && !suppressHistoryPush_ && newPath != currentPath_) {
         pushHistory(currentPath_);

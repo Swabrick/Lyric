@@ -24,6 +24,14 @@ add_library(lyric_core STATIC
     TrackAnalysisCache.cpp
     TransitionPlanner.cpp
     SkipRegions.cpp
+    RecordingIdentity.cpp
+    DuplicateResolver.cpp
+    TrackFeatureSet.cpp
+    TasteProfile.cpp
+    RecommendationRanker.cpp
+    RadioPlanner.cpp
+    PlaylistGenerator.cpp
+    PulseStore.cpp
     AudioEngine.cpp
     Sha256.cpp
     TrackIdentity.cpp

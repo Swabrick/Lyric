@@ -31,6 +31,7 @@ Window {
     property var media: null            // OsMediaIntegration (C++)
     property var plugins: null          // PluginController (C++)
     property var youtube: null          // YouTubeController (C++): Discover's feed, streaming, downloads
+    property var pulse: null            // PulseController (C++): what Lyric learns from listening, and the radio's choices
     property bool startOnline: false    // was there a network connection at start-up?
 
     // Translucent surfaces while a Mica / Acrylic window material is active.
@@ -249,12 +250,12 @@ Window {
             Behavior on opacity { NumberAnimation { duration: Theme.pageFadeMs } }
         }
 
-        PageSlot { name: "discover"; DiscoverPage { id: discoverPage; objectName: "discoverPage"; anchors.fill: parent; library: window.library; player: window.player; youtube: window.youtube; video: window.video; query: topBar.committedText; onSearchRequested: (text) => { topBar.searchText = text; topBar.commit(text) } } }
+        PageSlot { name: "discover"; DiscoverPage { id: discoverPage; objectName: "discoverPage"; anchors.fill: parent; library: window.library; player: window.player; youtube: window.youtube; pulse: window.pulse; video: window.video; query: topBar.committedText; onSearchRequested: (text) => { topBar.searchText = text; topBar.commit(text) } } }
         PageSlot { name: "home"; HomePage { id: homePage; objectName: "homePage"; anchors.fill: parent; player: window.player; library: window.library; series: window.series; query: topBar.searchText } }
         PageSlot { name: "library"; LibraryPage { id: libraryPage; objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player; series: window.series; video: window.video; query: topBar.searchText } }
         PageSlot { name: "downloads"; DownloadsPage { anchors.fill: parent; youtube: window.youtube } }
         PageSlot { name: "playlists"; PlaylistsPage { id: playlistsPage; anchors.fill: parent; library: window.library; player: window.player; query: topBar.searchText } }
-        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; glass: window.glass; media: window.media; plugins: window.plugins; youtube: window.youtube } }
+        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; glass: window.glass; media: window.media; plugins: window.plugins; youtube: window.youtube; pulse: window.pulse } }
         PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent; player: window.player; library: window.library; settings: window.settings; blur: window.glass ? window.glass.blurAvailable : false } }
         PageSlot {
             name: "video"

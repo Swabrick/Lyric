@@ -234,6 +234,8 @@ public slots:
 signals:
     /// A different track became audible. Used by the library to count plays.
     void trackStarted(const QString& path);
+    /// A song stopped being the current one: how much of it was heard (0..1), and what is known about it. Lyric Pulse learns from this.
+    void songLeft(const QString& path, const QString& title, const QString& artist, const QString& genre, double fraction, double bpm, double energy);
     void trackChanged();
     void stateChanged();
     void positionChanged();

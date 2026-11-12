@@ -176,6 +176,7 @@ target_sources(lyric PRIVATE
     "${LYRIC_UI_DIR}/YtFeed.cpp"
     "${LYRIC_UI_DIR}/YouTubeController.hpp"
     "${LYRIC_UI_DIR}/YouTubeController.cpp"
+    "${LYRIC_UI_DIR}/PulseController.cpp"
 )
 # The YouTube feed and the yt-dlp / thumbnail downloads use Qt's network classes.
 find_package(Qt6 REQUIRED COMPONENTS Network)

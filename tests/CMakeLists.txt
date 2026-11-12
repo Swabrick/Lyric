@@ -52,6 +52,8 @@ add_executable(lyric_tests
     core/StreamLinkTest.cpp
     core/FeedMixTest.cpp
     core/SkipRegionsTest.cpp
+    core/PulseIdentityTest.cpp
+    core/PulseEngineTest.cpp
     video/PlaybackStateStoreTest.cpp
     video/VideoSessionTest.cpp
     video/MpvStreamsTest.cpp

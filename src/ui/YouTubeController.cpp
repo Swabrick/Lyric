@@ -3,6 +3,7 @@
 #include "CoverImageProvider.hpp"
 #include "LibraryController.hpp"
 #include "PlayerController.hpp"
+#include "PulseController.hpp"
 #include "SeriesController.hpp"
 
 #include "Lyric/core/FeedMix.hpp"
@@ -386,6 +387,12 @@ void YouTubeController::rebuildFeed() {
     const QVariantList homeMusic = sectionsToVariant(musicSections_);
     for (const QVariant& shelf : homeMusic) musicShelves_ << shelf;
     youtubeShelves_ = sectionsToVariant(youtubeSections_);
+    if (pulse_) {
+        // One recording appears once: another upload of a song already on a shelf (an "Official Audio" next to the
+        // "Topic" one, a lyric video of the same song) is dropped; versions (live, remix, sped up) stay.
+        musicShelves_ = pulse_->dedupeShelves(musicShelves_);
+        youtubeShelves_ = pulse_->dedupeShelves(youtubeShelves_);
+    }
 
     // For You is deliberately broader: weave roughly 60% music and 40% general YouTube.
     // Interleave so non-music discovery is visible without scrolling past every music shelf.
@@ -715,6 +722,10 @@ QVariantMap YouTubeController::describe(const QVariantMap& item) {
     player_->describeExternalTrack(address, item.value(QStringLiteral("title")).toString(), item.value(QStringLiteral("subtitle")).toString(),
                                    collectionOpen_ ? collectionTitle_ : QString(), parseDuration(item.value(QStringLiteral("duration")).toString()));
     thumbFor_[address] = item.value(QStringLiteral("thumb")).toString();
+    if (!id.isEmpty()) {
+        if (seedItems_.size() > 300) seedItems_.clear();
+        seedItems_.insert(id, itemFromVariant(item));
+    }
     player_->markExplicit(address, item.value(QStringLiteral("explicit")).toBool());
     fetchSkipSegments(id, parseDuration(item.value(QStringLiteral("duration")).toString()));
     if (!item.value(QStringLiteral("genre")).toString().isEmpty()) {
@@ -807,6 +818,19 @@ void YouTubeController::playList(const QVariantList& items, int startAt) {
     radioFallbackAttempted_.clear();
     sessionArtistCounts_.clear();
     sessionArtist_.clear();
+    if (pulse_) {
+        // The list is the start of a radio about the chosen song; what is in it is never offered again.
+        QList<FeedItem> listed;
+        FeedItem seed;
+        const int seedIndex = std::clamp(startAt, 0, static_cast<int>(items.size()) - 1);
+        for (int i = 0; i < items.size(); ++i) {
+            const FeedItem f = itemFromVariant(items[i].toMap());
+            if (f.videoId.isEmpty()) continue;
+            listed << f;
+            if (i == seedIndex || seed.videoId.isEmpty()) seed = f;
+        }
+        if (!seed.videoId.isEmpty()) pulse_->beginRadio(seed, listed);
+    }
     for (const QString& a : ordered) {
         const QString id = YtResolver::idFromUri(a);
         sessionIds_ << id;
@@ -1079,6 +1103,27 @@ void YouTubeController::extendRadio(const QString& lastAddress) {
     radioBusy_ = true;
     auto adopt = [this](QList<FeedItem> items) {
         QStringList addresses;
+        if (pulse_ && pulse_->radioActive()) {
+            // Lyric Pulse: what is already queued or heard is dropped here (cheap, by id); the rest is de-duplicated by
+            // recording, scored against the seed and the listener, kept varied and ordered (see PulseController).
+            QList<FeedItem> fresh;
+            for (const FeedItem& item : items) {
+                if (item.videoId.isEmpty() || sessionSeen_.contains(item.videoId)) continue;
+                if (player_->wasHeard(YtResolver::uriFor(item.videoId))) continue;
+                fresh << item;
+            }
+            const QList<FeedItem> chosen = pulse_->chooseRadio(fresh, pulse_->config().radioBatchSize);
+            for (const FeedItem& item : chosen) {
+                const QVariantMap described = describe(item.toVariant());
+                addresses << described.value(QStringLiteral("address")).toString();
+                sessionSeen_.insert(item.videoId);
+                sessionIds_ << item.videoId;
+                sessionQuery_[item.videoId] = item.subtitle + QLatin1Char(' ') + item.title;
+                const QString artist = artistKeyFor(item);
+                if (!artist.isEmpty()) sessionArtist_[item.videoId] = artist;
+            }
+            return addresses;
+        }
         for (const FeedItem& item : items) {
             if (item.videoId.isEmpty() || sessionSeen_.contains(item.videoId) || addresses.size() >= 25) continue;
             if (player_->wasHeard(YtResolver::uriFor(item.videoId))) continue;  // already played in this list

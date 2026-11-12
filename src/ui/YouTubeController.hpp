@@ -26,6 +26,7 @@
 namespace lyric::ui {
 
 class PlayerController;
+class PulseController;
 class LibraryController;
 class SeriesController;
 
@@ -268,6 +269,10 @@ private:
     // online listening
     void extendRadio(const QString& lastAddress);
 public:
+    /// Lyric Pulse chooses what the online radio plays and keeps Discover free of repeated recordings.
+    void setPulse(PulseController* pulse) { pulse_ = pulse; }
+    /// "Not interested in this artist" was chosen: shows the feed again without them.
+    Q_INVOKABLE void hideArtist(const QVariantMap& item) { Q_UNUSED(item); rebuildFeed(); }
     /// Starts looking a video's picture and sound streams up now (called when the pointer rests on a video card),
     /// so that by the time it is clicked the answer is usually there and the video starts at once.
     Q_INVOKABLE void warmVideo(const QString& videoId);
@@ -281,6 +286,8 @@ private:
     /// and tells the player, which then leaves them out. `knownSeconds` is the length the feed gave (0: unknown).
     void fetchSkipSegments(const QString& videoId, double knownSeconds);
     QSet<QString> skipRequested_;
+    PulseController* pulse_ = nullptr;
+    QHash<QString, FeedItem> seedItems_;   // the songs played from a list (by video id): what a radio is "more like"
 
     struct StreamSet {
         QString video;

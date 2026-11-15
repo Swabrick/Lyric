@@ -66,6 +66,14 @@ set(LYRIC_UI_QML
     ToggleSwitch.qml
     SegmentedControl.qml
     EqSlider.qml
+    SoundSliderRow.qml
+    SoundMeter.qml
+    BassCurveView.qml
+    SoundOutputSection.qml
+    SoundLevelSection.qml
+    SoundBassSection.qml
+    SoundDiagnosticsSection.qml
+    SoundPanel.qml
     SettingsSection.qml
     SettingsRow.qml
     ProfileDialog.qml
@@ -143,6 +151,8 @@ target_sources(lyric PRIVATE
     "${LYRIC_UI_DIR}/RecordListModel.cpp"
     "${LYRIC_UI_DIR}/LibraryController.hpp"
     "${LYRIC_UI_DIR}/LibraryController.cpp"
+    "${LYRIC_UI_DIR}/SoundController.hpp"
+    "${LYRIC_UI_DIR}/SoundController.cpp"
     "${LYRIC_UI_DIR}/SettingsController.hpp"
     "${LYRIC_UI_DIR}/SettingsController.cpp"
     "${LYRIC_UI_DIR}/SpectrumItem.hpp"

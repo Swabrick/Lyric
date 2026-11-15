@@ -44,6 +44,10 @@ public:
     /// Number of complete 400 ms measurement blocks so far.
     std::size_t blockCount() const { return blockPowers_.size(); }
 
+    /// Loudness range (LRA, in LU) per EBU Tech 3342: the spread (10th to 95th percentile) of the short-term
+    /// (3 s) loudness after gating. Empty when the audio is shorter than one short-term window.
+    std::optional<double> loudnessRange() const;
+
     /// Forgets everything measured so far (keeps sample rate / channels).
     void reset();
 
@@ -76,6 +80,7 @@ private:
     std::size_t subBlocksSeen_ = 0;
 
     std::vector<double> blockPowers_;  // weighted mean-square per 400 ms block
+    std::vector<double> subBlockPowers_;  // weighted mean-square per 100 ms sub-block (for the loudness range)
 };
 
 /// Gain in dB you must apply to a track measured at `measuredLufs` so it

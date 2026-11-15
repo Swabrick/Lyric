@@ -9,6 +9,7 @@
 #include "LibraryController.hpp"
 #include "PlayerController.hpp"
 #include "SettingsController.hpp"
+#include "SoundController.hpp"
 #include "SeriesController.hpp"
 #include "VideoController.hpp"
 #include "GlassController.hpp"
@@ -114,6 +115,12 @@ int main(int argc, char* argv[]) {
     // Created after the library: its constructor registers the library paths used by autoplay.
     lyric::ui::SettingsController settings(&player, QDir(dataDir).filePath(QStringLiteral("settings.ini")));
 
+    // Sound: output device, listening level (loudness balance), bass studio, diagnostics. Its measured loudness
+    // values are remembered across runs in loudness_cache.txt.
+    player.setAnalysisStoreFile(QDir(dataDir).filePath(QStringLiteral("analysis_cache.txt")));
+    lyric::ui::SoundController sound(&player, QDir(dataDir).filePath(QStringLiteral("sound.ini")),
+                                     QDir(dataDir).filePath(QStringLiteral("loudness_cache.txt")));
+
     // Video: the player, "continue watching" state, and the Series screen's data.
     lyric::ui::VideoController video;
     video.setStateStore(QDir(dataDir).filePath(QStringLiteral("video_state.sqlite3")));
@@ -166,6 +173,7 @@ int main(int argc, char* argv[]) {
     engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)},
                                  {QStringLiteral("library"), QVariant::fromValue(&library)},
                                  {QStringLiteral("settings"), QVariant::fromValue(&settings)},
+                                 {QStringLiteral("sound"), QVariant::fromValue(&sound)},
                                  {QStringLiteral("video"), QVariant::fromValue(&video)},
                                  {QStringLiteral("series"), QVariant::fromValue(&series)},
                                  {QStringLiteral("glass"), QVariant::fromValue(&glass)},

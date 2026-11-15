@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Lyric/core/ActivityAnalysis.hpp"
 #include "Lyric/core/KeyAnalyzer.hpp"
 #include "Lyric/core/LoudnessMeter.hpp"
 
@@ -21,6 +22,12 @@ struct TrackAnalysis {
 
     /// Highest absolute sample value seen (1.0 = full scale).
     double peak = 0.0;
+
+    /// Highest inter-sample ("true") peak, linear (1.0 = full scale). Always >= peak.
+    double truePeak = 0.0;
+
+    /// Loudness range in LU; empty for audio shorter than a few seconds.
+    std::optional<double> loudnessRangeLu;
 
     /// Tempo of the track; 0 if no steady beat was found.
     double bpm = 0.0;
@@ -45,6 +52,10 @@ struct TrackAnalysis {
     /// Mean onset strength of the opening ~60 s (see meanOnsetStrength()):
     /// roughly 0.1 for a pad, 0.3 for a plain kick pattern, 0.9 for busy drums.
     double activity = 0.0;
+
+    /// Lead-vocal and percussion timelines (null for streams, for older stored analyses, or when the analysis
+    /// could not run). Shared, immutable: copying a TrackAnalysis does not copy the timelines.
+    std::shared_ptr<const ActivityProfile> musical;
     /// 0-10 "energy" for display, derived from loudness, tempo and activity
     /// (see computeEnergy()). 0 for silent tracks.
     double energy = 0.0;

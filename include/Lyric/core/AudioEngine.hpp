@@ -1,6 +1,10 @@
 #pragma once
 
 #include "Lyric/core/BS2B.hpp"
+#include "Lyric/core/BassProcessor.hpp"
+#include "Lyric/core/LoudnessNormalizer.hpp"
+#include "Lyric/core/PlaybackDsp.hpp"
+#include "Lyric/core/TrackLoudness.hpp"
 #include "Lyric/core/Crossfader.hpp"
 #include "Lyric/core/Equalizer.hpp"
 #include "Lyric/core/IAudioSink.hpp"
@@ -25,6 +29,48 @@
 namespace lyric::core {
 
 class LoadedPlugin;  // PluginLoader.hpp
+
+/// What the loudness balance did to the song that is playing (for the Listening Level page and diagnostics).
+struct LoudnessStatus {
+    std::string path;
+    bool active = false;          ///< Track Loudness Balance is on
+    bool measured = false;        ///< the song's loudness is known
+    bool pending = false;         ///< being measured right now (a provisional gain of 0 dB is applied)
+    double integratedLufs = 0.0;
+    double loudnessRangeLu = 0.0;
+    double truePeakDbtp = -120.0;
+    double targetLufs = -16.0;
+    double wantedDb = 0.0;        ///< the gain that reaches the target
+    double appliedDb = 0.0;       ///< the gain applied after boost/cut limits and peak safety
+    GainLimit limit = GainLimit::NoMeasurement;
+    bool albumApplied = false;    ///< album mode kept this song's level relative to its album
+};
+
+/// What the last song change did and why (for a few words on the screen and the diagnostics).
+struct TransitionReport {
+    bool valid = false;
+    bool planned = false;         ///< from the intelligent planner (false: a plain or fallback fade)
+    std::string label;            ///< "Vocal-safe handoff \u00B7 3.0 s"
+    std::string summary;          ///< the reason, in a sentence
+    std::string style;            ///< the style name
+    double seconds = 0.0;
+    bool vocalSafe = false;
+    bool beatLocked = false;
+    bool correlationAware = false;
+    std::uint64_t sequence = 0;   ///< counts song changes, so a screen can tell a new one from the same one
+};
+
+/// Everything the diagnostics page shows about the sound path.
+struct EngineTelemetry {
+    DspTelemetry dsp;
+    AudioRouteInfo route;
+    std::uint64_t engineStarvations = 0;  ///< times the engine thread failed to keep the output queue fed
+    int outputQueueMs = 150;              ///< how far ahead of the speakers the engine mixes (control latency)
+    double deviceBufferMs = 0.0;
+    double estimatedLatencyMs = 0.0;      ///< control action -> sound: queue + device buffer + limiter lookahead
+    LoudnessStatus loudness;
+    TransitionReport transition;
+};
 
 /// How AudioEngine moves from one queued track to the next.
 enum class TransitionMode {
@@ -269,7 +315,10 @@ public:
 
     /// Mono audio: every channel is replaced by the average of all channels (for one-sided hearing,
     /// a single speaker, or a mono headset). Off by default. Safe to call at any time.
-    void setMonoOutput(bool enabled) { monoOutput_.store(enabled, std::memory_order_relaxed); }
+    void setMonoOutput(bool enabled) {
+        monoOutput_.store(enabled, std::memory_order_relaxed);
+        dsp_.setMono(enabled);
+    }
     bool monoOutput() const { return monoOutput_.load(std::memory_order_relaxed); }
 
     /// Gapless playback (on by default): one song follows the previous one with no pause. When off, and
@@ -278,6 +327,40 @@ public:
     void setGaplessEnabled(bool enabled) { gapless_.store(enabled, std::memory_order_relaxed); }
     bool gaplessEnabled() const { return gapless_.load(std::memory_order_relaxed); }
     static constexpr double kTrackGapSeconds = 0.6;
+
+    // ---- Sound upgrade: loudness balance, bass, headroom, limiter, output device ----
+    // All safe from any thread; audible changes glide (nothing clicks) and are heard within the output queue
+    // length (see setOutputQueueMs) - not seconds later.
+
+    /// Track Loudness Balance. The library default is Off; the application sets Balanced.
+    void setLoudnessSettings(const LoudnessSettings& settings);
+    LoudnessSettings loudnessSettings() const;
+    /// Where measurements come from / are remembered (shared with the application so they persist).
+    void setLoudnessCache(std::shared_ptr<LoudnessCache> cache);
+    /// Album mode: which album a song belongs to ("" = unknown: that song is balanced on its own).
+    void setAlbumKeyResolver(std::function<std::string(const std::string&)> resolver);
+
+    void setBass(const BassSettings& settings) { dsp_.setBass(settings); }
+    /// A/B: hear the bass processing off (loudness-matched) or on.
+    void setBassCompareOff(bool off) { dsp_.setBassCompareOff(off); }
+    /// Lowers the level ahead of EQ/bass boosts by as much as they can add.
+    void setAutoHeadroom(bool on) { dsp_.setAutoHeadroom(on); }
+    /// The safety limiter after every stage. The ceiling is in dBFS (true-peak aware).
+    void setLimiter(bool enabled, double ceilingDbfs) { dsp_.setLimiter(enabled, ceilingDbfs); }
+
+    /// How much audio is mixed ahead of the speakers, in ms: smaller = controls act sooner, larger = more
+    /// resistance to a stalled thread. The engine raises it by itself if it ever runs dry.
+    void setOutputQueueMs(int ms);
+    int outputQueueMs() const { return outputQueueMs_.load(std::memory_order_relaxed); }
+
+    /// Chooses the output device (opaque id from AudioDeviceManager; "" = system default).
+    bool setOutputDevice(const std::string& opaqueId);
+    std::string outputDeviceId() const;
+    AudioRouteInfo outputRoute() const { return sink_->route(); }
+
+    EngineTelemetry telemetry();
+    LoudnessStatus loudnessStatus() const;
+    TransitionReport lastTransition() const;
 
 private:
     void runEngineThread();
@@ -342,16 +425,13 @@ private:
     std::shared_ptr<PluginChain> activeChain_;        // engine thread only
     std::uint32_t seenPluginGeneration_ = 0;          // engine thread only
 
-    // DSP changes requested by other threads, applied by the engine thread.
-    std::array<std::atomic<double>, Equalizer::kBandCount> eqTargetDb_{};
-    std::atomic<std::uint32_t> eqDirtyMask_{0};
-    std::atomic<int> bs2bPresetRequest_{-1};  // -1 = none, else a BS2B::Preset
+    // The tone and safety stages: run by the engine thread, controlled from any thread.
+    PlaybackDsp dsp_;
+    std::atomic<int> bs2bPreset_{static_cast<int>(BS2B::Preset::Normal)};
     std::atomic<bool> bs2bEnabled_{true};
     std::atomic<bool> monoOutput_{false};
     std::atomic<bool> gapless_{true};
 
-    Equalizer eq_;
-    BS2B bs2b_;
     Crossfader crossfader_;
     RingBuffer<float> outputBuffer_;
     std::unique_ptr<IAudioSink> sink_;
@@ -385,6 +465,23 @@ private:
     bool flushing_ = false;
     mutable TransportSnapshot lastView_;
     std::uint64_t serialCounter_ = 0;              // guarded by markersMutex_
+
+    // Loudness balance (guarded by settingsMutex_ unless noted).
+    LoudnessSettings loudnessSettings_;
+    std::atomic<std::uint32_t> loudnessGeneration_{0};
+    std::shared_ptr<LoudnessCache> loudnessCache_;
+    std::function<std::string(const std::string&)> albumResolver_;
+    mutable std::mutex transitionMutex_;
+    TransitionReport transitionReport_;
+    mutable std::mutex loudnessStatusMutex_;
+    LoudnessStatus loudnessStatus_;
+    std::string albumKey_;            // engine thread only
+    double albumRefGainDb_ = 0.0;     // engine thread only
+    bool haveAlbumRef_ = false;       // engine thread only
+
+    std::atomic<int> outputQueueMs_{150};
+    std::atomic<std::uint64_t> starvations_{0};
+    bool outputPrimed_ = false;       // engine thread only
 
     std::thread engineThread_;
     std::atomic<bool> running_{false};

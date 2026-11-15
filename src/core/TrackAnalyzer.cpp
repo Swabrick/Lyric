@@ -1,8 +1,10 @@
 #include "Lyric/core/TrackAnalyzer.hpp"
 
+#include "Lyric/core/ActivityAnalysis.hpp"
 #include "Lyric/core/AudioDecoder.hpp"
 #include "Lyric/core/Energy.hpp"
 #include "Lyric/core/TempoAnalyzer.hpp"
+#include "Lyric/core/TruePeak.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +23,8 @@ struct TrackAnalyzer::Impl {
     int sampleRate;
     int channelCount;
     LoudnessMeter loudness;
+    TruePeakMeter truePeak;
+    ActivityExtractor activity;
 
     // Downsampling: average every `factor` mono frames into one sample.
     int factor;
@@ -42,6 +46,8 @@ struct TrackAnalyzer::Impl {
         : sampleRate(rate),
           channelCount(channels),
           loudness(rate, channels),
+          truePeak(channels),
+          activity(rate, channels),
           factor(std::max(1, static_cast<int>(std::lround(rate / kTargetRate)))),
           analysisRate(static_cast<double>(rate) / factor),
           headCapacity(static_cast<std::size_t>(kHeadSeconds * analysisRate)),
@@ -80,6 +86,8 @@ void TrackAnalyzer::process(const float* interleaved, std::size_t frameCount) {
     const auto channels = static_cast<std::size_t>(s.channelCount);
 
     s.loudness.process(interleaved, frameCount);
+    s.truePeak.process(interleaved, frameCount);
+    s.activity.process(interleaved, frameCount);
     s.totalFrames += frameCount;
 
     for (std::size_t frame = 0; frame < frameCount; ++frame) {
@@ -106,6 +114,10 @@ TrackAnalysis TrackAnalyzer::finish() {
     result.durationSeconds = static_cast<double>(s.totalFrames) / s.sampleRate;
     result.loudnessLufs = s.loudness.integratedLoudness();
     result.peak = s.peak;
+    s.truePeak.finish();
+    result.truePeak = std::max(s.peak, s.truePeak.truePeak());
+    result.loudnessRangeLu = s.loudness.loudnessRange();
+    result.musical = std::make_shared<const ActivityProfile>(s.activity.finish());
 
     const std::vector<float> tail = s.linearTail();
 

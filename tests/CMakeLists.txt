@@ -3,6 +3,15 @@
 
 add_executable(lyric_tests
     core/RingBufferTest.cpp
+    core/RingBufferBulkTest.cpp
+    core/RecentListTest.cpp
+    core/CrossfadeIntelligenceTest.cpp
+    core/AnalysisStoreTest.cpp
+    core/AudioEngineIntelligentTransitionTest.cpp
+    core/SoundDspTest.cpp
+    core/LoudnessAnalysisTest.cpp
+    core/AudioDeviceTest.cpp
+    core/AudioEngineSoundTest.cpp
     core/EqualizerTest.cpp
     core/CrossfadeDspTest.cpp
     core/CrossfadeTimingTest.cpp

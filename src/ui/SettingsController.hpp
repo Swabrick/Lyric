@@ -32,6 +32,13 @@ class SettingsController : public QObject {
     Q_PROPERTY(double crossfadeSeconds READ crossfadeSeconds WRITE setCrossfadeSeconds NOTIFY changed)
     Q_PROPERTY(bool loudnessMatching READ loudnessMatching WRITE setLoudnessMatching NOTIFY changed)
     Q_PROPERTY(double targetLufs READ targetLufs WRITE setTargetLufs NOTIFY changed)
+    // Transition intelligence (Smart mode): how much the planner thinks about vocals, rhythm and phrasing.
+    Q_PROPERTY(QString transitionIntelligence READ transitionIntelligence WRITE setTransitionIntelligence NOTIFY changed)  // off | balanced | strict
+    Q_PROPERTY(QString transitionLength READ transitionLength WRITE setTransitionLength NOTIFY changed)                    // short | balanced | long | adaptive
+    Q_PROPERTY(QString transitionStyle READ transitionStyle WRITE setTransitionStyle NOTIFY changed)                       // auto | vocal | beat | atmospheric
+    Q_PROPERTY(bool vocalProtection READ vocalProtection WRITE setVocalProtection NOTIFY changed)
+    Q_PROPERTY(QString lastTransition READ lastTransition NOTIFY lastTransitionChanged)             // "Vocal-safe handoff \u00B7 3.0 s"
+    Q_PROPERTY(QString lastTransitionDetail READ lastTransitionDetail NOTIFY lastTransitionChanged) // why, in a sentence
     Q_PROPERTY(bool beatSync READ beatSync WRITE setBeatSync NOTIFY changed)
     Q_PROPERTY(bool tempoSync READ tempoSync WRITE setTempoSync NOTIFY changed)   // speed the next song up/down a little to match tempos
 
@@ -74,6 +81,16 @@ public:
     void setLoudnessMatching(bool on);
     double targetLufs() const { return targetLufs_; }
     void setTargetLufs(double lufs);
+    QString transitionIntelligence() const { return transitionIntelligence_; }
+    void setTransitionIntelligence(const QString& v);
+    QString transitionLength() const { return transitionLength_; }
+    void setTransitionLength(const QString& v);
+    QString transitionStyle() const { return transitionStyle_; }
+    void setTransitionStyle(const QString& v);
+    bool vocalProtection() const { return vocalProtection_; }
+    void setVocalProtection(bool on);
+    QString lastTransition() const { return lastTransition_; }
+    QString lastTransitionDetail() const { return lastTransitionDetail_; }
     bool beatSync() const { return beatSync_; }
     bool tempoSync() const { return tempoSync_; }
     void setTempoSync(bool on);
@@ -114,6 +131,7 @@ public slots:
     void saveNow();
 
 signals:
+    void lastTransitionChanged();
     void changed();
     void lastPageChanged();
 
@@ -123,6 +141,7 @@ private:
     void applyEq();
     void applyTransitions();
     void scheduleSave();
+    void pollTransition();
 
     PlayerController* player_;
     lyric::core::SettingsStore store_;
@@ -137,6 +156,14 @@ private:
     bool loudnessMatching_ = true;
     double targetLufs_ = -16.0;
     bool beatSync_ = true;
+    QString transitionIntelligence_ = QStringLiteral("balanced");
+    QString transitionLength_ = QStringLiteral("balanced");
+    QString transitionStyle_ = QStringLiteral("auto");
+    bool vocalProtection_ = true;
+    QString lastTransition_;
+    QString lastTransitionDetail_;
+    quint64 lastTransitionSequence_ = 0;
+    QTimer transitionPoll_;
     bool tempoSync_ = true;
     bool loopingVisuals_ = true;
     bool allowExplicit_ = true;

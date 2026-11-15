@@ -45,6 +45,9 @@ double trackGainDb(const TrackAnalysis& track, const TransitionOptions& options)
 
 TransitionPlan planTransition(const TrackAnalysis& outgoing, const TrackAnalysis& incoming,
                               const TransitionOptions& options) {
+    if (options.intelligence != TransitionIntelligence::Off) {
+        return planIntelligentTransition(outgoing, incoming, options);
+    }
     TransitionPlan plan;
     std::ostringstream why;
 

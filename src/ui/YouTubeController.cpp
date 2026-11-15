@@ -1,5 +1,7 @@
 #include "YouTubeController.hpp"
 
+#include "Lyric/core/RecentList.hpp"
+
 #include "CoverImageProvider.hpp"
 #include "LibraryController.hpp"
 #include "PlayerController.hpp"
@@ -635,7 +637,10 @@ void YouTubeController::loadRecentSearches() {
     const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(store_.getString("recentSearches")));
     for (const QJsonValue& v : doc.array()) {
         const QVariantMap item = v.toObject().toVariantMap();
-        if (!item.value(QStringLiteral("title")).toString().isEmpty()) recentSearches_ << item;
+        if (!item.value(QStringLiteral("title")).toString().isEmpty() &&
+            static_cast<std::size_t>(recentSearches_.size()) < core::kMaxRecentSearches) {
+            recentSearches_ << item;  // (a list saved by an older version may be longer: keep the newest 15)
+        }
     }
 }
 
@@ -653,11 +658,9 @@ void YouTubeController::rememberSearch(const QVariantMap& item) {
     for (const char* field : {"kind", "videoId", "playlistId", "browseId", "title", "subtitle", "thumb", "duration", "explicit", "playable", "meta", "avatar"}) {
         if (item.contains(QLatin1String(field))) kept.insert(QLatin1String(field), item.value(QLatin1String(field)));
     }
-    for (int i = recentSearches_.size() - 1; i >= 0; --i) {
-        if (recentKeyOf(recentSearches_[i].toMap()) == key) recentSearches_.removeAt(i);
-    }
-    recentSearches_.prepend(kept);
-    while (recentSearches_.size() > 8) recentSearches_.removeLast();
+    // Newest first; at most 15 (the oldest one is dropped first); searching the same thing again just moves it up.
+    core::pushRecentFifo(recentSearches_, QVariant(kept),
+                         [](const QVariant& a, const QVariant& b) { return recentKeyOf(a.toMap()) == recentKeyOf(b.toMap()); });
     saveRecentSearches();
     emit recentSearchesChanged();
 }

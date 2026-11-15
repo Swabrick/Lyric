@@ -157,6 +157,10 @@ public:
     /// Direct access for tests and for wiring other engine controls (EQ, ...).
     lyric::core::AudioEngine& engine() { return *engine_; }
 
+    /// Keeps song analyses between runs (loudness, tempo, key, vocal and rhythm timelines), so a song heard once
+    /// needs no analysis the next time. Call once at start-up.
+    void setAnalysisStoreFile(const QString& file) { analysis_->setStoreFile(file.toStdString()); }
+
     /// The non-music stretches of songs (see AudioEngine::setSkipRegistry). Whoever finds them for a song
     /// (the online code, from SponsorBlock) records them here under the song's engine path.
     std::shared_ptr<lyric::core::SkipRegistry> skipRegistry() const { return skipRegistry_; }

@@ -34,6 +34,12 @@ public:
 
     /// Starts analysing `path` in the background, unless it has already
     /// been requested (calling this repeatedly is free).
+    /// Makes analyses PERMANENT: earlier results are loaded from `file`, and new ones are appended to it. A stored
+    /// analysis is reused only while the file's size and modification time are unchanged and the stored version
+    /// matches kAnalysisStoreVersion, so the second time a song plays (even in another session) it needs no
+    /// analysis at all. Call before the first request().
+    void setStoreFile(const std::string& file);
+
     void request(const std::string& path);
 
     State state(const std::string& path) const;

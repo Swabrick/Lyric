@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Lyric/core/TrackAnalyzer.hpp"
+#include "Lyric/core/TransitionEnvelope.hpp"
 
 #include <string>
 
@@ -16,7 +17,58 @@ enum class CrossfadeCurve {
     BeatSynchronized,
 };
 
+/// How much the planner may think about the music at a song change.
+enum class TransitionIntelligence {
+    Off,       ///< the older planner: fade length from beats and keys only
+    Balanced,  ///< avoid lead-vocal collisions strongly, tolerate a little uncertainty
+    Strict,    ///< no lead-vocal overlap at all; when unsure, hand off briefly and cleanly
+};
+enum class TransitionLength { Short, Balanced, Long, Adaptive };
+enum class TransitionStylePreference { Automatic, VocalSafe, BeatLed, Atmospheric };
+
+/// The kind of transition the planner chose (shown to the user in a few words).
+enum class TransitionStyle {
+    Legacy,              ///< planned by the older planner
+    VocalSafe,           ///< the two lead vocals never overlap
+    InstrumentalRunway,  ///< the next song comes in underneath as instrumental, its vocal waits for the handoff
+    BeatLocked,          ///< beat grids aligned, tempo matched, groove carried across
+    PercussionSafe,      ///< two driving rhythm parts are kept from fighting
+    Atmospheric,         ///< a long, gentle blend of two spacious, vocal-free passages
+    HarmonicGlide,       ///< compatible keys, a longer blend
+    CleanHandoff,        ///< a short, clean cut-over (clashing material, or not enough information)
+};
+
+const char* transitionStyleName(TransitionStyle style);            // "Vocal-safe handoff", ...
+const char* transitionIntelligenceName(TransitionIntelligence v);  // "off" | "balanced" | "strict"
+TransitionIntelligence parseTransitionIntelligence(const char* name);
+const char* transitionLengthName(TransitionLength v);              // "short" | "balanced" | "long" | "adaptive"
+TransitionLength parseTransitionLength(const char* name);
+const char* transitionStylePreferenceName(TransitionStylePreference v);  // "auto" | "vocal" | "beat" | "atmospheric"
+TransitionStylePreference parseTransitionStylePreference(const char* name);
+
 struct TransitionOptions {
+    // ---- transition intelligence ----
+    TransitionIntelligence intelligence = TransitionIntelligence::Off;  ///< the application sets Balanced
+    TransitionLength length = TransitionLength::Balanced;
+    TransitionStylePreference stylePreference = TransitionStylePreference::Automatic;
+    /// Keep lead vocals from colliding (needs the vocal analysis; without it the planner stays short and careful).
+    bool vocalProtection = true;
+    /// Both songs must be at least this loud (as a gain, 0..1) for two things to count as heard together.
+    double audibleGain = 0.30;
+    /// Length of the short clean handoff, and the longest blend allowed when the vocals are not known.
+    double microfadeSeconds = 0.40;
+    double conservativeSeconds = 2.0;
+    /// The fade used when no plan could be made (analysis missing or late) while intelligence is on: short and
+    /// plain, never the long generic overlap.
+    double fallbackSeconds = 1.0;
+    /// The earliest moment a fade may start in the outgoing song / the earliest the incoming song may be entered
+    /// (set by the engine: where playback is now, and where the next song's music begins).
+    double earliestStartSeconds = 0.0;
+    double incomingEarliestEntrySeconds = 0.0;
+    /// Whether the mixer keeps the power steady for two similar songs (see Crossfader).
+    bool correlationAware = true;
+
+
     /// Loudness every track is brought to, in LUFS. -16 suits music players
     /// (louder than the -23 broadcast standard).
     double targetLoudnessLufs = -16.0;
@@ -76,7 +128,23 @@ struct TransitionPlan {
 
     /// Short human-readable explanation, for logs and the UI.
     std::string summary;
+
+    // ---- filled by the intelligent planner ----
+    TransitionStyle style = TransitionStyle::Legacy;
+    EnvelopeSpec envelope = EnvelopeSpec::equalPower();
+    bool correlationAware = false;
+    bool beatLocked = false;
+    bool phraseAligned = false;
+    bool vocalSafe = false;          ///< the vocal analysis was reliable and no lead vocals overlap
+    bool vocalsKnown = false;        ///< both songs had a usable vocal analysis
+    double expectedVocalOverlapSeconds = 0.0;
+    double confidence = 0.0;         ///< 0..1: how much the choice rests on measured evidence
+    std::string label;               ///< a few words for the screen, e.g. "Vocal-safe handoff \u00B7 3.0 s"
 };
+
+/// The planner of `options.intelligence != Off`. Public so it can be tested on its own.
+TransitionPlan planIntelligentTransition(const TrackAnalysis& outgoing, const TrackAnalysis& incoming,
+                                         const TransitionOptions& options);
 
 /// Gain in dB that brings a track to the target loudness, limited so its
 /// peaks stay under the ceiling (0 for tracks with unknown loudness).

@@ -11,6 +11,7 @@ PageFrame {
     property var library
     property var player
     property var settings
+    property var sound
     property var glass
     property var media
     property var plugins
@@ -73,6 +74,7 @@ PageFrame {
             { key: "content", text: qsTr("Content & Visuals"), icon: "screen" },
             { key: "privacy", text: qsTr("Privacy"), icon: "key" },
             { key: "playback", text: qsTr("Playback"), icon: "volume" },
+            { key: "sound", text: qsTr("Sound"), icon: "bars" },
             { key: "notifications", text: qsTr("Notifications"), icon: "energy" },
             { key: "connections", text: qsTr("Connections"), icon: "discover" },
             { key: "offline", text: qsTr("Offline"), icon: "download" },
@@ -418,7 +420,7 @@ PageFrame {
                 SettingsRow {
                     label: qsTr("Mode")
                     hint: page.settings && page.settings.transitionMode === "smart"
-                          ? qsTr("Smart analyses each song (the first one waits a moment), matches loudness and lines up beats.")
+                          ? qsTr("Smart analyses each song in the background (and remembers it), lines up beats and phrases, and keeps vocals from colliding.")
                           : qsTr("Simple: a plain equal-power crossfade.")
                     SegmentedControl {
                         options: [{ value: "simple", text: qsTr("Simple") }, { value: "smart", text: qsTr("Smart") }]
@@ -427,7 +429,60 @@ PageFrame {
                     }
                 }
                 SettingsRow {
+                    visible: page.settings && page.settings.transitionMode === "smart"
+                    label: qsTr("Transition intelligence")
+                    hint: !page.settings ? "" : page.settings.transitionIntelligence === "strict"
+                          ? qsTr("Strict: two lead vocals are never heard together. When Lyric cannot be sure, it makes a short, clean handoff.")
+                          : page.settings.transitionIntelligence === "balanced"
+                          ? qsTr("Balanced: avoids vocal collisions, follows beats and phrases, and only blends for long when it is safe.")
+                          : qsTr("Off: transitions are timed from beats and keys only.")
+                    SegmentedControl {
+                        options: [{ value: "off", text: qsTr("Off") }, { value: "balanced", text: qsTr("Balanced") }, { value: "strict", text: qsTr("Strict") }]
+                        current: page.settings ? page.settings.transitionIntelligence : "balanced"
+                        onPicked: (v) => page.settings.transitionIntelligence = v
+                    }
+                }
+                SettingsRow {
+                    visible: page.settings && page.settings.transitionMode === "smart" && page.settings.transitionIntelligence !== "off"
+                    label: qsTr("Transition length")
+                    hint: qsTr("How long blends tend to be. Adaptive makes busy, energetic songs shorter and calm ones longer.")
+                    SegmentedControl {
+                        options: [{ value: "short", text: qsTr("Short") }, { value: "balanced", text: qsTr("Balanced") }, { value: "long", text: qsTr("Long") }, { value: "adaptive", text: qsTr("Adaptive") }]
+                        current: page.settings ? page.settings.transitionLength : "balanced"
+                        onPicked: (v) => page.settings.transitionLength = v
+                    }
+                }
+                SettingsRow {
+                    visible: page.settings && page.settings.transitionMode === "smart" && page.settings.transitionIntelligence !== "off"
+                    label: qsTr("Transition style")
+                    hint: qsTr("Automatic picks per song change. The others lean the choice toward vocals staying clear, locked beats, or long, spacious blends.")
+                    SegmentedControl {
+                        options: [{ value: "auto", text: qsTr("Automatic") }, { value: "vocal", text: qsTr("Vocal-safe") }, { value: "beat", text: qsTr("Beat-led") }, { value: "atmospheric", text: qsTr("Atmospheric") }]
+                        current: page.settings ? page.settings.transitionStyle : "auto"
+                        onPicked: (v) => page.settings.transitionStyle = v
+                    }
+                }
+                SettingsRow {
+                    visible: page.settings && page.settings.transitionMode === "smart" && page.settings.transitionIntelligence !== "off"
+                    label: qsTr("Protect lead vocals")
+                    hint: qsTr("Keep one singer from talking over another. Needs the vocal analysis, which Lyric does in the background and remembers.")
+                    ToggleSwitch { checked: page.settings ? page.settings.vocalProtection : true; onToggled: (on) => page.settings.vocalProtection = on }
+                }
+                SettingsRow {
+                    visible: page.settings && page.settings.lastTransition.length > 0
+                    label: qsTr("Last transition")
+                    hint: page.settings ? page.settings.lastTransitionDetail : ""
+                    Text {
+                        text: page.settings ? page.settings.lastTransition : ""
+                        color: Theme.accentBright
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                    }
+                }
+                SettingsRow {
                     label: qsTr("Crossfade length")
+                    hint: page.settings && page.settings.transitionMode === "smart" && page.settings.transitionIntelligence !== "off"
+                          ? qsTr("Used for plain crossfades. With transition intelligence on, Lyric chooses each length itself.") : ""
                     Row {
                         spacing: 10
                         Slider01 {
@@ -446,70 +501,9 @@ PageFrame {
                     }
                 }
                 SettingsRow {
-                    label: qsTr("Match loudness")
-                    hint: qsTr("Brings songs to the same loudness (EBU R128). Smart mode only.")
-                    enabled: page.settings && page.settings.transitionMode === "smart"
-                    opacity: enabled ? 1 : 0.45
-                    ToggleSwitch { checked: page.settings ? page.settings.loudnessMatching : false; onToggled: (on) => page.settings.loudnessMatching = on }
-                }
-                SettingsRow {
-                    label: qsTr("Target loudness")
-                    enabled: page.settings && page.settings.transitionMode === "smart" && page.settings.loudnessMatching
-                    opacity: enabled ? 1 : 0.45
-                    Row {
-                        spacing: 10
-                        Slider01 {
-                            width: 150
-                            value: page.settings ? (page.settings.targetLufs + 30) / 22 : 0
-                            onMoved: (v) => page.settings.targetLufs = Math.round(-30 + v * 22)
-                        }
-                        Text {
-                            width: 56
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: page.settings ? page.settings.targetLufs.toFixed(0) + " LUFS" : ""
-                            color: Theme.textSecondary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 12
-                        }
-                    }
-                }
-                SettingsRow {
-                    label: qsTr("Beat-matched fades")
-                    hint: qsTr("When two songs have the same tempo the fade starts on a beat. Smart mode only.")
-                    enabled: page.settings && page.settings.transitionMode === "smart"
-                    opacity: enabled ? 1 : 0.45
-                    ToggleSwitch { checked: page.settings ? page.settings.beatSync : false; onToggled: (on) => page.settings.beatSync = on }
-                }
-                SettingsRow {
-                    label: qsTr("Match tempo")
-                    hint: qsTr("Plays the next song a little faster or slower (up to 6 %) so its beats stay on the beats of the song before, then eases back to its own speed. Needs beat-matched fades.")
-                    enabled: page.settings && page.settings.transitionMode === "smart" && page.settings.beatSync
-                    opacity: enabled ? 1 : 0.45
-                    ToggleSwitch { checked: page.settings ? page.settings.tempoSync : false; onToggled: (on) => page.settings.tempoSync = on }
-                }
-            }
-
-            SettingsSection {
-                title: qsTr("Volume")
-                visible: page.player !== undefined && page.player !== null
-                SettingsRow {
-                    label: qsTr("Volume")
-                    Row {
-                        spacing: 10
-                        Slider01 {
-                            width: 170
-                            value: page.player ? page.player.volume : 1
-                            onMoved: (v) => page.player.volume = v
-                        }
-                        Text {
-                            width: 40
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: page.player ? Math.round(page.player.volume * 100) + "%" : ""
-                            color: Theme.textSecondary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 12
-                        }
-                    }
+                    label: qsTr("Loudness balance")
+                    hint: qsTr("Evens out quiet and loud songs in every transition mode. Set it up under Sound \u203A Listening level.")
+                    PillButton { text: qsTr("Open"); onClicked: { page.category = "sound" } }
                 }
             }
             // ---- Equalizer ----
@@ -568,6 +562,18 @@ PageFrame {
                 }
             }
 
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
+                visible: page.category === "sound"
+
+            SoundPanel {
+                width: parent.width
+                sound: page.sound
+                active: page.category === "sound"
+            }
             }
 
             Column {

@@ -6,9 +6,11 @@
 
 #include "Lyric/core/AudioDecoder.hpp"
 #include "Lyric/core/AudioOutput.hpp"
+#include "Lyric/core/AudioThread.hpp"
 #include "Lyric/core/TrackAnalysisCache.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -38,6 +40,10 @@ public:
     void setPaused(bool paused) override { output_.setPaused(paused); }
     void setVolume(float linearGain) override { output_.setVolume(linearGain); }
     void discardBuffered() override { output_.discardBuffered(); }
+    void setStreaming(bool streaming) override { output_.setStreaming(streaming); }
+    bool selectDevice(const std::string& opaqueId) override { return output_.selectDevice(opaqueId); }
+    AudioRouteInfo route() const override { return output_.route(); }
+    bool isRealTime() const override { return true; }
 
 private:
     AudioOutput output_;
@@ -61,24 +67,51 @@ struct TrackSlot {
     /// Set to make the decode thread stop early (used when a fade finishes
     /// before the track's own end).
     std::atomic<bool> cancelled{false};
-};
 
-/// Like popFrame, but waits (briefly, repeatedly) for samples to appear -
-/// UNLESS the producer thread has already finished AND the buffer is
-/// genuinely empty, in which case it gives up and returns false (treated
-/// by the caller as "nothing more is coming").
-bool popFrameOrFinished(RingBuffer<float>& buffer, float* outFrame, int channelCount,
-                        const std::atomic<bool>& stopRequested, const std::atomic<bool>& producerFinished) {
-    for (int ch = 0; ch < channelCount; ++ch) {
-        while (!buffer.pop(outFrame[ch])) {
-            if (stopRequested.load() || (producerFinished.load() && buffer.empty())) {
+    // The engine thread reads decoded audio through a small staging area: one bulk pop per ~2000 frames instead
+    // of an atomic pop per sample. (Engine thread only.)
+    static constexpr std::size_t kStageSamples = 4096;
+    std::array<float, kStageSamples> stage{};
+    std::size_t stageLen = 0;
+    std::size_t stagePos = 0;
+
+    /// One whole frame, without waiting. False when there is not a complete frame decoded yet.
+    bool popFrame(float* outFrame, int channelCount) {
+        const std::size_t ch = static_cast<std::size_t>(channelCount);
+        if (stagePos + ch > stageLen) {
+            const std::size_t available = buffer.size();
+            const std::size_t whole = std::min(kStageSamples - kStageSamples % ch, available - available % ch);
+            if (whole == 0) {
+                return false;
+            }
+            stageLen = buffer.popMany(stage.data(), whole);
+            stagePos = 0;
+            if (stageLen < ch) {
+                stageLen = 0;
+                return false;
+            }
+        }
+        std::copy(stage.begin() + static_cast<std::ptrdiff_t>(stagePos),
+                  stage.begin() + static_cast<std::ptrdiff_t>(stagePos + ch), outFrame);
+        stagePos += ch;
+        return true;
+    }
+
+    /// Like popFrame, but waits (briefly, repeatedly) for samples to appear - UNLESS the decoder has finished
+    /// and nothing is left, in which case it returns false ("nothing more is coming").
+    bool popFrameBlocking(float* outFrame, int channelCount, const std::atomic<bool>& stopRequested) {
+        for (;;) {
+            const bool done = finished.load(std::memory_order_acquire);
+            if (popFrame(outFrame, channelCount)) {
+                return true;
+            }
+            if (stopRequested.load() || done) {
                 return false;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
-    return true;
-}
+};
 
 std::string describeSeconds(double seconds) {
     std::ostringstream text;
@@ -91,10 +124,20 @@ std::string describeSeconds(double seconds) {
 } // namespace
 
 AudioEngine::AudioEngine()
-    : outputBuffer_(kOutputBufferCapacity), sink_(std::make_unique<DeviceSink>()), history_(kHistoryFrames, 0.0f) {}
+    : outputBuffer_(kOutputBufferCapacity),
+      sink_(std::make_unique<DeviceSink>()),
+      history_(kHistoryFrames, 0.0f),
+      loudnessCache_(std::make_shared<LoudnessCache>()) {
+    loudnessSettings_.mode = LoudnessMode::Off;  // the library default is untouched audio; the app turns it on
+}
 
 AudioEngine::AudioEngine(std::unique_ptr<IAudioSink> sink)
-    : outputBuffer_(kOutputBufferCapacity), sink_(std::move(sink)), history_(kHistoryFrames, 0.0f) {}
+    : outputBuffer_(kOutputBufferCapacity),
+      sink_(std::move(sink)),
+      history_(kHistoryFrames, 0.0f),
+      loudnessCache_(std::make_shared<LoudnessCache>()) {
+    loudnessSettings_.mode = LoudnessMode::Off;
+}
 
 AudioEngine::~AudioEngine() {
     stop();
@@ -108,10 +151,8 @@ bool AudioEngine::prepare(double sampleRate, int channelCount) {
     sampleRate_ = sampleRate;
     channelCount_ = channelCount;
 
-    eq_.prepare(sampleRate_, channelCount_);
-    if (channelCount_ == 2) {
-        bs2b_.prepare(sampleRate_);
-    }
+    dsp_.prepare(sampleRate_, channelCount_);
+    dsp_.setCrossfeed(bs2bEnabled_.load(), static_cast<BS2B::Preset>(bs2bPreset_.load()));
 
     prepared_ = true;
     return true;
@@ -172,6 +213,8 @@ bool AudioEngine::start() {
     }
     seekPending_ = false;
     skipPending_ = false;
+    dsp_.resetHistory();
+    outputPrimed_ = false;
 
     if (!sink_->start(outputBuffer_, static_cast<int>(sampleRate_), channelCount_)) {
         return false;
@@ -179,6 +222,7 @@ bool AudioEngine::start() {
     paused_ = false;
     sink_->setPaused(false);
     sink_->setVolume(volume_.load());
+    sink_->setStreaming(true);
 
     stopRequested_ = false;
     started_ = true;
@@ -192,6 +236,7 @@ void AudioEngine::stop() {
     if (engineThread_.joinable()) {
         engineThread_.join();
     }
+    sink_->setStreaming(false);
     sink_->stop();
     running_ = false;
     started_ = false;
@@ -457,12 +502,12 @@ void AudioEngine::setEqBandGain(int bandIndex, double gainDb) {
     if (bandIndex < 0 || bandIndex >= Equalizer::kBandCount) {
         return;
     }
-    eqTargetDb_[static_cast<std::size_t>(bandIndex)].store(gainDb, std::memory_order_relaxed);
-    eqDirtyMask_.fetch_or(1u << bandIndex, std::memory_order_release);
+    dsp_.setEqBandGain(bandIndex, gainDb);  // glides to the new value; heard within the output queue length
 }
 
 void AudioEngine::setBs2bPreset(BS2B::Preset preset) {
-    bs2bPresetRequest_.store(static_cast<int>(preset), std::memory_order_release);
+    bs2bPreset_.store(static_cast<int>(preset), std::memory_order_relaxed);
+    dsp_.setCrossfeed(bs2bEnabled_.load(std::memory_order_relaxed), preset);
 }
 
 struct AudioEngine::PluginChain {
@@ -491,9 +536,75 @@ void AudioEngine::setPluginFilters(const std::vector<std::shared_ptr<LoadedPlugi
 
 void AudioEngine::setBs2bEnabled(bool enabled) {
     bs2bEnabled_.store(enabled, std::memory_order_relaxed);
+    dsp_.setCrossfeed(enabled, static_cast<BS2B::Preset>(bs2bPreset_.load(std::memory_order_relaxed)));
+}
+
+void AudioEngine::setLoudnessSettings(const LoudnessSettings& settings) {
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        loudnessSettings_ = settings;
+    }
+    loudnessGeneration_.fetch_add(1, std::memory_order_release);
+    // The limiter and the normaliser share one ceiling: songs are balanced up to it and nothing passes it.
+    dsp_.setLimiter(true, resolveLoudness(settings).ceilingDbtp);
+}
+
+LoudnessSettings AudioEngine::loudnessSettings() const {
+    std::lock_guard<std::mutex> lock(const_cast<std::mutex&>(settingsMutex_));
+    return loudnessSettings_;
+}
+
+void AudioEngine::setLoudnessCache(std::shared_ptr<LoudnessCache> cache) {
+    if (!cache) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(settingsMutex_);
+    loudnessCache_ = std::move(cache);
+}
+
+void AudioEngine::setAlbumKeyResolver(std::function<std::string(const std::string&)> resolver) {
+    std::lock_guard<std::mutex> lock(settingsMutex_);
+    albumResolver_ = std::move(resolver);
+}
+
+void AudioEngine::setOutputQueueMs(int ms) {
+    outputQueueMs_.store(std::clamp(ms, 40, 30000), std::memory_order_relaxed);
+}
+
+bool AudioEngine::setOutputDevice(const std::string& opaqueId) {
+    return sink_->selectDevice(opaqueId);
+}
+
+std::string AudioEngine::outputDeviceId() const {
+    return sink_->route().deviceId;
+}
+
+TransitionReport AudioEngine::lastTransition() const {
+    std::lock_guard<std::mutex> lock(transitionMutex_);
+    return transitionReport_;
+}
+
+LoudnessStatus AudioEngine::loudnessStatus() const {
+    std::lock_guard<std::mutex> lock(loudnessStatusMutex_);
+    return loudnessStatus_;
+}
+
+EngineTelemetry AudioEngine::telemetry() {
+    EngineTelemetry t;
+    t.dsp = dsp_.sample();
+    t.route = sink_->route();
+    t.engineStarvations = starvations_.load(std::memory_order_relaxed);
+    t.outputQueueMs = outputQueueMs_.load(std::memory_order_relaxed);
+    t.deviceBufferMs = t.route.bufferMs;
+    const double limiterMs = sampleRate_ > 0.0 ? 1000.0 * static_cast<double>(t.dsp.latencyFrames) / sampleRate_ : 0.0;
+    t.estimatedLatencyMs = static_cast<double>(t.outputQueueMs) + t.deviceBufferMs + limiterMs;
+    t.loudness = loudnessStatus();
+    t.transition = lastTransition();
+    return t;
 }
 
 void AudioEngine::runEngineThread() {
+    raiseCurrentThreadForAudio();
     for (;;) {
         playQueue();  // returns when the queue is exhausted, on stop, or when a transport request interrupts it
 
@@ -594,6 +705,8 @@ bool AudioEngine::applyTransportRequest(bool& runAgain) {
         flushing_ = true;
     }
     sink_->discardBuffered();
+    dsp_.resetHistory();   // the limiter's delay line holds audio from the old position
+    outputPrimed_ = false;
     {
         std::lock_guard<std::mutex> lock(markersMutex_);
         if (audible && !markers_.empty()) {
@@ -694,10 +807,16 @@ void AudioEngine::playQueue() {
 
         rawSlot->thread = std::thread([this, rawSlot, path, startSeconds]() {
             auto onSamples = [this, rawSlot](const float* samples, int sampleCount) {
-                const int total = sampleCount * rawSlot->info.channelCount;
-                for (int i = 0; i < total; ++i) {
-                    while (!rawSlot->buffer.push(samples[i]) && !stopRequested_ && !rawSlot->cancelled) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                const std::size_t total = static_cast<std::size_t>(sampleCount) * static_cast<std::size_t>(rawSlot->info.channelCount);
+                std::size_t done = 0;
+                while (done < total) {
+                    // One bulk push per attempt (a single atomic update), instead of one push per sample.
+                    done += rawSlot->buffer.pushMany(samples + done, total - done);
+                    if (done < total) {
+                        if (stopRequested_ || rawSlot->cancelled) {
+                            return;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));  // the 8 s buffer is full
                     }
                 }
             };
@@ -733,6 +852,194 @@ void AudioEngine::playQueue() {
     TrackAnalysisCache& analysis = *analysisOwner;
     const auto shouldAbort = [this]() { return stopRequested_.load(); };
 
+    // ---- How long the engine may wait on slow work (analysis, opening a stream) ----
+    // The speakers only have the audio already queued to play meanwhile, so for a real device the wait is limited to
+    // what the queue can cover (less a margin); a sink that is faster than real time has nothing to underrun.
+    const bool realTimeSink = sink_->isRealTime();
+    auto waitBudget = [&](std::chrono::milliseconds wanted) {
+        if (!realTimeSink) {
+            return wanted;
+        }
+        const double queuedMs = 1000.0 * static_cast<double>(outputBuffer_.size()) /
+                                (static_cast<double>(std::max(1, channelCount_)) * sampleRate_);
+        const long budget = static_cast<long>(queuedMs - 70.0);
+        return std::chrono::milliseconds(std::clamp<long>(budget, 0, static_cast<long>(wanted.count())));
+    };
+
+    // ---- Loudness balance ----
+    LoudnessSettings loudSettings;
+    ResolvedLoudness rules;
+    std::shared_ptr<LoudnessCache> loudCache;
+    std::function<std::string(const std::string&)> albumOf;
+    std::uint32_t seenLoudnessGeneration = ~0u;
+    auto refreshLoudnessSettings = [&]() {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        seenLoudnessGeneration = loudnessGeneration_.load(std::memory_order_acquire);
+        loudSettings = loudnessSettings_;
+        loudCache = loudnessCache_;
+        albumOf = albumResolver_;
+        rules = resolveLoudness(loudSettings);
+    };
+    refreshLoudnessSettings();
+
+    // The measured loudness of a song, if known: remembered earlier, or taken from a full analysis (Smart mode).
+    // Starts a background measurement when it is not (the answer then arrives later).
+    auto lookupLoudness = [&](const std::string& path, bool smartMode) -> std::optional<TrackLoudnessInfo> {
+        if (auto known = loudCache->get(path)) {
+            return known;
+        }
+        if (smartMode) {
+            if (const auto full = analysis.get(path)) {
+                const TrackLoudnessInfo info = loudnessInfoFrom(*full);
+                loudCache->insert(path, info);
+                return info;
+            }
+        }
+        loudCache->request(path);
+        return std::nullopt;
+    };
+    // The gain for a song; album mode keeps the album's first song's wanted gain for the rest of its songs.
+    auto gainFor = [&](const std::string& path, const TrackLoudnessInfo& info, bool commit, bool* albumUsed) {
+        std::optional<double> albumGain;
+        std::string key;
+        if (loudSettings.albumMode && albumOf) {
+            key = albumOf(path);
+            if (!key.empty() && key == albumKey_ && haveAlbumRef_) {
+                albumGain = albumRefGainDb_;
+            }
+        }
+        LoudnessGain g = computeLoudnessGain(info, rules, albumGain);
+        if (albumUsed) {
+            *albumUsed = albumGain.has_value();
+        }
+        if (commit && loudSettings.albumMode) {
+            if (key.empty()) {
+                albumKey_.clear();
+                haveAlbumRef_ = false;
+            } else if (key != albumKey_ || !haveAlbumRef_) {
+                albumKey_ = key;
+                albumRefGainDb_ = g.wantedDb;
+                haveAlbumRef_ = true;
+            }
+        }
+        return g;
+    };
+    auto publishLoudness = [&](const std::string& path, const std::optional<TrackLoudnessInfo>& info,
+                               const LoudnessGain& g, bool albumUsed, bool pending) {
+        LoudnessStatus s;
+        s.path = path;
+        s.active = rules.active;
+        s.measured = info.has_value();
+        s.pending = pending;
+        s.targetLufs = rules.targetLufs;
+        if (info) {
+            s.integratedLufs = info->integratedLufs.value_or(0.0);
+            s.loudnessRangeLu = info->loudnessRangeLu.value_or(0.0);
+            s.truePeakDbtp = info->truePeakDbtp();
+        }
+        s.wantedDb = g.wantedDb;
+        s.appliedDb = g.appliedDb;
+        s.limit = g.limit;
+        s.albumApplied = albumUsed;
+        std::lock_guard<std::mutex> lock(loudnessStatusMutex_);
+        loudnessStatus_ = s;
+    };
+
+    // Output block: frames are collected here, then pass through the DSP chain and go to the output queue in
+    // one piece (instead of one frame at a time through every filter and atomic).
+    constexpr int kBlockFrames = 512;
+    std::vector<float> block(static_cast<std::size_t>(kBlockFrames) * static_cast<std::size_t>(channelCount_));
+    int blockFill = 0;
+    bool boundaryHold = false;   // a song change is near and the next song is a stream: queue deeper (see below)
+    auto controlPending = [&]() {
+        return skipPending_.load(std::memory_order_acquire) || seekPending_.load(std::memory_order_acquire);
+    };
+    // Waits until the output queue has room for `samples` more. It is kept SHORT on purpose (outputQueueMs_):
+    // everything the user changes (EQ, bass, limiter) is applied to the block just before it enters the queue, so
+    // it is heard that soon. Around a song change into a stream the queue is made deeper, because opening a
+    // stream can take longer than a short queue lasts. False if a seek/skip/stop arrives meanwhile.
+    auto waitForRoom = [&](std::size_t samples) -> bool {
+        const std::size_t cap = outputBuffer_.capacity() - 1;
+        for (;;) {
+            std::size_t targetMs = static_cast<std::size_t>(outputQueueMs_.load(std::memory_order_relaxed));
+            if (boundaryHold) {
+                targetMs = std::max<std::size_t>(targetMs, 3500);
+            }
+            const std::size_t targetSamples = std::min<std::size_t>(
+                cap, std::max<std::size_t>(static_cast<std::size_t>(sampleRate_ * static_cast<double>(targetMs) / 1000.0) *
+                                               static_cast<std::size_t>(channelCount_),
+                                           samples * 2));
+            const std::size_t used = outputBuffer_.size();
+            if (used + samples <= targetSamples) {
+                if (outputPrimed_ && used == 0 && !paused_.load(std::memory_order_relaxed) && realTimeSink) {
+                    // The speakers have eaten everything: the engine was too slow. Queue more from now on.
+                    starvations_.fetch_add(1, std::memory_order_relaxed);
+                    const int now = outputQueueMs_.load(std::memory_order_relaxed);
+                    if (now < 600) {
+                        outputQueueMs_.store(now + 50, std::memory_order_relaxed);
+                    }
+                }
+                return true;
+            }
+            if (stopRequested_.load() || controlPending()) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    auto pluginStage = [&](float* data, int frames) {
+        if (const std::uint32_t generation = pluginGeneration_.load(std::memory_order_acquire); generation != seenPluginGeneration_) {
+            std::lock_guard<std::mutex> lock(pluginMutex_);
+            activeChain_ = pluginChain_;
+            seenPluginGeneration_ = generation;
+        }
+        if (activeChain_) {
+            for (auto& filter : activeChain_->filters) {
+                filter->process(data, static_cast<std::size_t>(frames));
+            }
+        }
+    };
+    // Sends the collected frames through the DSP chain to the output. Called before anything that reads
+    // framesPushed_ (track markers), when a block is full, and at the end.
+    auto flushBlock = [&]() -> bool {
+        if (blockFill == 0) {
+            return true;
+        }
+        const int frames = blockFill;
+        blockFill = 0;
+        const std::size_t samples = static_cast<std::size_t>(frames) * static_cast<std::size_t>(channelCount_);
+        if (!waitForRoom(samples)) {
+            return false;  // interrupted: the block is dropped, the seek/skip/stop restarts from what is audible
+        }
+        float* data = block.data();
+        dsp_.processTone(data, frames);   // headroom preamp, equalizer, bass, crossfeed
+        pluginStage(data, frames);        // user plugins
+        dsp_.processSafety(data, frames); // mono, true-peak limiter, last-resort guard
+        // The limiter's lookahead delays the audio by a few frames; the leading silence that creates is dropped, so
+        // the output stays exactly as long as the input (the tail is let out at the end of the queue).
+        const int skip = static_cast<int>(dsp_.takeLeadingSkip(static_cast<std::size_t>(frames)));
+        data += static_cast<std::size_t>(skip) * static_cast<std::size_t>(channelCount_);
+        const int outFrames = frames - skip;
+        const std::size_t outSamples = static_cast<std::size_t>(outFrames) * static_cast<std::size_t>(channelCount_);
+        std::size_t pushedSamples = 0;
+        while (pushedSamples < outSamples) {
+            pushedSamples += outputBuffer_.pushMany(data + pushedSamples, outSamples - pushedSamples);
+        }
+        const std::uint64_t first = framesPushed_.load(std::memory_order_relaxed);
+        for (int f = 0; f < outFrames; ++f) {
+            float mono = 0.0f;
+            for (int ch = 0; ch < channelCount_; ++ch) {
+                mono += data[static_cast<std::size_t>(f) * static_cast<std::size_t>(channelCount_) + static_cast<std::size_t>(ch)];
+            }
+            history_[static_cast<std::size_t>((first + static_cast<std::uint64_t>(f)) & (kHistoryFrames - 1))] =
+                mono / static_cast<float>(channelCount_);
+        }
+        framesPushed_.store(first + static_cast<std::uint64_t>(outFrames), std::memory_order_release);
+        outputPrimed_ = true;
+        return true;
+    };
+    sink_->setStreaming(true);
+
     const auto firstPath = popNextPath();
     if (!firstPath) {
         return;
@@ -751,7 +1058,10 @@ void AudioEngine::playQueue() {
     long timelineOffsetFrames = 0;
     bool analysisResolved = false;
     std::optional<TrackAnalysis> currentAnalysis;
-    double currentGain = 1.0;
+    double currentGain = 1.0;          // the gain the song should have (linear)
+    double currentGainApplied = 1.0;   // the gain applied right now: it glides to currentGain
+    std::optional<TrackLoudnessInfo> currentLoud;
+    bool currentLoudKnown = false;
     bool isFirstTrack = true;
     bool markerAlreadyAdded = false;  // a crossfade registers the incoming track's marker itself
 
@@ -796,19 +1106,47 @@ void AudioEngine::playQueue() {
         // --- Loudness/tempo knowledge for the track that is starting now ---
         if (!analysisResolved) {
             currentAnalysis.reset();
+            currentLoud.reset();
+            currentLoudKnown = false;
             currentGain = 1.0;
+            currentGainApplied = 1.0;
+            refreshLoudnessSettings();
             if (smart) {
                 analysis.request(current->path);
                 if (analysis.state(current->path) == TrackAnalysisCache::State::Pending) {
                     log("Analysing " + current->path + " ...");
                 }
-                analysis.waitFor(current->path, std::chrono::seconds(30), shouldAbort);
+                // Playback does not wait for the analysis on a real device (see waitBudget): the plan is made
+                // when it is ready, and the song's loudness gain glides in.
+                analysis.waitFor(current->path, waitBudget(std::chrono::seconds(30)), shouldAbort);
                 currentAnalysis = analysis.get(current->path);
-                if (currentAnalysis) {
-                    currentGain = dbToLinear(trackGainDb(*currentAnalysis, settings.options));
-                } else {
-                    log("No analysis for " + current->path + " - playing it as-is.");
+            }
+            if (rules.active) {
+                if (!smart) {
+                    loudCache->request(current->path);
                 }
+                loudCache->waitFor(current->path, waitBudget(std::chrono::seconds(5)), shouldAbort);
+                currentLoud = lookupLoudness(current->path, smart);
+                if (currentLoud) {
+                    bool albumUsed = false;
+                    const LoudnessGain g = gainFor(current->path, *currentLoud, true, &albumUsed);
+                    currentGain = dbToLinear(g.appliedDb);
+                    currentGainApplied = currentGain;  // known before the first sample: no glide
+                    currentLoudKnown = true;
+                    publishLoudness(current->path, currentLoud, g, albumUsed, false);
+                } else {
+                    publishLoudness(current->path, std::nullopt, LoudnessGain{0.0, 0.0, GainLimit::NoMeasurement, -120.0},
+                                    false, true);
+                }
+            } else {
+                // Normalisation is off: the older Smart-mode loudness matching still works as it did.
+                if (smart && currentAnalysis && settings.options.matchLoudness) {
+                    currentGain = dbToLinear(trackGainDb(*currentAnalysis, settings.options));
+                    currentGainApplied = currentGain;
+                } else if (smart && !currentAnalysis) {
+                    log("No analysis for " + current->path + " yet - playing it as-is.");
+                }
+                publishLoudness(current->path, std::nullopt, LoudnessGain{0.0, 0.0, GainLimit::Off, -120.0}, false, false);
             }
             analysisResolved = true;
         }
@@ -825,8 +1163,7 @@ void AudioEngine::playQueue() {
             const long skip = std::lround(settings.firstTrackStartOffsetSeconds * sampleRate);
             std::vector<float> discard(static_cast<std::size_t>(channelCount_));
             for (long i = 0; i < skip && !stopRequested_; ++i) {
-                if (!popFrameOrFinished(current->buffer, discard.data(), channelCount_, stopRequested_,
-                                        current->finished)) {
+                if (!current->popFrameBlocking(discard.data(), channelCount_, stopRequested_)) {
                     break;
                 }
             }
@@ -836,16 +1173,23 @@ void AudioEngine::playQueue() {
         isFirstTrack = false;
 
         if (!markerAlreadyAdded) {
+            flushBlock();  // everything of the previous song must be counted before this song's marker
             addMarker(framesPushed_.load(), current->path, sampleRate, current->info.durationSeconds,
                       timelineOffsetFrames, !continuesRestartedTrack);
         }
         markerAlreadyAdded = false;
 
-        // Start analysing the next track right away so its plan is ready in time.
-        if (smart) {
-            if (const auto upcoming = peekNextPath()) {
+        // Start analysing the next track right away so its plan and loudness are ready in time.
+        boundaryHold = false;
+        bool upcomingIsStream = false;
+        if (const auto upcoming = peekNextPath()) {
+            if (smart) {
                 analysis.request(*upcoming);
             }
+            if (rules.active) {
+                loudCache->request(*upcoming);
+            }
+            upcomingIsStream = AudioDecoder::isRemote(*upcoming);
         }
 
         // ---- The non-music stretches of this song (see setSkipRegistry) ----
@@ -888,6 +1232,12 @@ void AudioEngine::playQueue() {
         std::unique_ptr<TrackSlot> next;
         std::optional<TrackAnalysis> nextAnalysis;
         double nextGain = 1.0;
+        double nextGainApplied = 1.0;
+        std::optional<TrackLoudnessInfo> nextLoud;
+        bool nextLoudKnown = false;
+        LoudnessGain nextLoudGain;
+        bool nextAlbumUsed = false;
+        const double gainSlew = 1.0 - std::exp(-1.0 / (0.35 * sampleRate));  // ~1 s to settle
         bool triggered = false;
         bool fadeCompleted = false;
         long framesPlayed = 0;
@@ -905,11 +1255,19 @@ void AudioEngine::playQueue() {
         long plannedFadeFrames = 0;
         long plannedSkipFrames = 0;
         bool plannedEntryFromSkip = false;  // the entry point is after a skipped stretch (not just a first beat)
+        EnvelopeSpec plannedEnvelope = EnvelopeSpec::equalPower();
+        bool plannedCorrelationAware = false;
+        TransitionReport plannedReport;
+        // With transition intelligence on (Smart mode), a boundary that could not be planned gets a SHORT plain fade
+        // instead of the long generic overlap: without knowing the music, a long overlap is the riskiest thing to do.
+        const bool intelligent = smart && settings.options.intelligence != TransitionIntelligence::Off;
+        const auto fallbackFade = [&]() {
+            return intelligent ? std::min(simpleFadeFrames, std::lround(settings.options.fallbackSeconds * sampleRate)) : simpleFadeFrames;
+        };
 
         std::vector<float> outgoingFrame(static_cast<std::size_t>(channelCount_));
         std::vector<float> incomingFrame(static_cast<std::size_t>(channelCount_));
         std::vector<float> blended(static_cast<std::size_t>(channelCount_));
-        std::vector<float> processed(static_cast<std::size_t>(channelCount_));
 
         bool interrupted = false;
         bool nextMarkerAdded = false;
@@ -918,34 +1276,24 @@ void AudioEngine::playQueue() {
             return skipPending_.load(std::memory_order_acquire) || seekPending_.load(std::memory_order_acquire);
         };
 
-        // Hands one finished frame to the output. Waits for room WITHOUT
-        // pushing part of a frame (a half-pushed stereo frame would swap the
-        // channels for the rest of the run), and gives up - returning false -
-        // if a seek/skip arrives meanwhile: while paused the buffer stays full,
-        // and the request must not wait for resume.
-        const std::size_t freeNeeded = static_cast<std::size_t>(channelCount_);
-        auto pushOutput = [&](const float* frame) -> bool {
-            while (outputBuffer_.capacity() - 1 - outputBuffer_.size() < freeNeeded) {
-                if (stopRequested_.load() || controlRequested()) {
-                    return false;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            float mono = 0.0f;
-            for (int ch = 0; ch < channelCount_; ++ch) {
-                outputBuffer_.push(frame[ch]);  // room was checked above, so this cannot fail
-                mono += frame[ch];
-            }
-            const std::uint64_t index = framesPushed_.load(std::memory_order_relaxed);
-            history_[static_cast<std::size_t>(index & (kHistoryFrames - 1))] = mono / static_cast<float>(channelCount_);
-            framesPushed_.store(index + 1, std::memory_order_release);
-            return true;
-        };
-
         auto tryPlan = [&](long timelinePosition) {
             if (!currentAnalysis) {
-                planGivenUp = true;
-                return;
+                // The song's own analysis may still be running (playback did not wait for it).
+                currentAnalysis = analysis.get(current->path);
+                if (!currentAnalysis) {
+                    if (analysis.state(current->path) == TrackAnalysisCache::State::Pending) {
+                        const long urgent = totalFrames - std::lround((settings.options.maxCrossfadeSeconds + 2.0) * sampleRate);
+                        if (timelinePosition < urgent) {
+                            return;  // plenty of time: try again later
+                        }
+                        analysis.waitFor(current->path, waitBudget(std::chrono::seconds(3)), shouldAbort);
+                        currentAnalysis = analysis.get(current->path);
+                    }
+                    if (!currentAnalysis) {
+                        planGivenUp = true;
+                        return;
+                    }
+                }
             }
             const auto upcoming = peekNextPath();
             if (!upcoming) {
@@ -963,8 +1311,11 @@ void AudioEngine::playQueue() {
                 if (timelinePosition < planDeadline) {
                     return;  // plenty of time - try again later
                 }
-                analysis.waitFor(*upcoming, std::chrono::seconds(3), shouldAbort);
+                analysis.waitFor(*upcoming, waitBudget(std::chrono::seconds(3)), shouldAbort);
                 if (analysis.state(*upcoming) == TrackAnalysisCache::State::Pending) {
+                    if (realTimeSink && timelinePosition < totalFrames - std::lround((settings.options.minCrossfadeSeconds + 1.0) * sampleRate)) {
+                        return;  // could not wait without starving the speakers: look again a little later
+                    }
                     planGivenUp = true;
                     log("Analysis of " + *upcoming + " is taking too long - using a plain crossfade.");
                     return;
@@ -1002,6 +1353,8 @@ void AudioEngine::playQueue() {
                     incomingView = analysisForIncoming(*upcomingAnalysis, incomingEntrySeconds);
                 }
             }
+            options.earliestStartSeconds = static_cast<double>(timelinePosition) / sampleRate + 0.25;
+            options.incomingEarliestEntrySeconds = incomingEntrySeconds;
             const TransitionPlan plan = planTransition(outgoingView, incomingView, options);
             const long trigger = std::lround(plan.crossfadeStartSeconds * sampleRate);
             if (trigger < timelinePosition) {
@@ -1017,6 +1370,18 @@ void AudioEngine::playQueue() {
             plannedSkipFrames = std::lround(std::max(plan.incomingStartSeconds, incomingEntrySeconds) * sampleRate);
             plannedEntryFromSkip = incomingEntrySeconds > 0.0;
             plannedIncomingRate = plan.incomingRate;
+            plannedEnvelope = plan.envelope;
+            plannedCorrelationAware = plan.correlationAware;
+            plannedReport = TransitionReport{};
+            plannedReport.valid = true;
+            plannedReport.planned = plan.style != TransitionStyle::Legacy;
+            plannedReport.label = plan.label;
+            plannedReport.summary = plan.summary;
+            plannedReport.style = transitionStyleName(plan.style);
+            plannedReport.seconds = plan.crossfadeSeconds;
+            plannedReport.vocalSafe = plan.vocalSafe;
+            plannedReport.beatLocked = plan.beatLocked;
+            plannedReport.correlationAware = plan.correlationAware;
             log("Plan: " + plan.summary + " Fade " + describeSeconds(plan.crossfadeSeconds) + " from " +
                 describeSeconds(plan.crossfadeStartSeconds) + ", entering next track at " +
                 describeSeconds(plan.incomingStartSeconds) + ".");
@@ -1063,8 +1428,7 @@ void AudioEngine::playQueue() {
                             reached = false;
                             break;
                         }
-                        if (!popFrameOrFinished(current->buffer, thrownAway.data(), channelCount_, stopRequested_,
-                                                current->finished)) {
+                        if (!current->popFrameBlocking(thrownAway.data(), channelCount_, stopRequested_)) {
                             reached = false;
                             break;
                         }
@@ -1074,6 +1438,7 @@ void AudioEngine::playQueue() {
                     if (reached) {
                         log("Skipped a non-music stretch of " + current->path + " (" +
                             describeSeconds(static_cast<double>(jumpTo - here) / sampleRate) + ").");
+                        flushBlock();
                         addMarker(framesPushed_.load(), current->path, sampleRate, current->info.durationSeconds,
                                   timelineOffsetFrames + framesPlayed, false);
                         continue;  // look again from the new place (two stretches may follow each other)
@@ -1089,7 +1454,7 @@ void AudioEngine::playQueue() {
             if (glideReader.active()) {
                 // Still gliding from the speed the transition used back to this song's own.
                 const double rate = glideLeft > 0 ? 1.0 + (glideFrom - 1.0) * static_cast<double>(glideLeft) / static_cast<double>(glideTotal) : 1.0;
-                gotFrame = glideReader.next(outgoingFrame.data(), rate, [&](float* frame) { return popFrame(current->buffer, frame, channelCount_); });
+                gotFrame = glideReader.next(outgoingFrame.data(), rate, [&](float* frame) { return current->popFrame(frame, channelCount_); });
                 if (gotFrame) {
                     if (glideLeft > 0 && --glideLeft == 0) {
                         glideReader.finish();
@@ -1102,7 +1467,7 @@ void AudioEngine::playQueue() {
                     }
                 }
             } else {
-                gotFrame = popFrame(current->buffer, outgoingFrame.data(), channelCount_);
+                gotFrame = current->popFrame(outgoingFrame.data(), channelCount_);
             }
             if (!gotFrame) {
                 if (current->finished) {
@@ -1115,9 +1480,67 @@ void AudioEngine::playQueue() {
             ++framesPlayed;
             const long timelinePosition = timelineOffsetFrames + framesPlayed;
 
-            if (currentGain != 1.0) {
+            // Loudness: pick up a measurement that has just finished, or a changed setting (every ~23 ms).
+            if ((framesPlayed & 1023) == 0) {
+                if (loudnessGeneration_.load(std::memory_order_acquire) != seenLoudnessGeneration) {
+                    refreshLoudnessSettings();
+                    // A new mode or target: the song (and the one fading in) glide to their new gains.
+                    if (rules.active) {
+                        if (currentLoud) {
+                            bool albumUsed = false;
+                            const LoudnessGain g = gainFor(current->path, *currentLoud, false, &albumUsed);
+                            currentGain = dbToLinear(g.appliedDb);
+                            currentLoudKnown = true;
+                            publishLoudness(current->path, currentLoud, g, albumUsed, false);
+                        } else {
+                            currentLoudKnown = false;
+                        }
+                        nextLoudKnown = false;
+                    } else {
+                        currentGain = 1.0;
+                        nextGain = 1.0;
+                        currentLoudKnown = true;
+                        publishLoudness(current->path, std::nullopt, LoudnessGain{0.0, 0.0, GainLimit::Off, -120.0}, false, false);
+                    }
+                }
+                if (rules.active && !currentLoudKnown) {
+                    currentLoud = lookupLoudness(current->path, smart);
+                    if (currentLoud) {
+                        bool albumUsed = false;
+                        const LoudnessGain g = gainFor(current->path, *currentLoud, true, &albumUsed);
+                        currentGain = dbToLinear(g.appliedDb);  // applied gradually: currentGainApplied glides
+                        currentLoudKnown = true;
+                        publishLoudness(current->path, currentLoud, g, albumUsed, false);
+                    }
+                }
+                if (smart && !currentAnalysis && !planned && !planGivenUp) {
+                    currentAnalysis = analysis.get(current->path);
+                    if (currentAnalysis && !rules.active && settings.options.matchLoudness) {
+                        currentGain = dbToLinear(trackGainDb(*currentAnalysis, settings.options));
+                    }
+                }
+                if (next && rules.active && !nextLoudKnown) {
+                    nextLoud = lookupLoudness(next->path, smart);
+                    if (nextLoud) {
+                        nextLoudGain = gainFor(next->path, *nextLoud, false, &nextAlbumUsed);
+                        nextGain = dbToLinear(nextLoudGain.appliedDb);
+                        nextLoudKnown = true;
+                    }
+                }
+                // Around a change into a stream the queue is made deep, because opening it may take a while.
+                boundaryHold = upcomingIsStream && !triggered ? (totalFrames > 0 && timelineOffsetFrames + framesPlayed >=
+                                                                  totalFrames - std::lround(10.0 * sampleRate))
+                                                              : (upcomingIsStream && next != nullptr);
+            }
+            if (currentGainApplied != currentGain) {
+                currentGainApplied += (currentGain - currentGainApplied) * gainSlew;
+                if (std::abs(currentGain - currentGainApplied) < 1e-5) {
+                    currentGainApplied = currentGain;
+                }
+            }
+            if (currentGainApplied != 1.0) {
                 for (float& sample : outgoingFrame) {
-                    sample = static_cast<float>(sample * currentGain);
+                    sample = static_cast<float>(sample * currentGainApplied);
                 }
             }
 
@@ -1129,7 +1552,7 @@ void AudioEngine::playQueue() {
                 // Without a plan: fade so that it ends exactly with the track.
                 // (A track of unknown length is never faded, just played out.)
                 const long triggerFrame =
-                    planned ? plannedTriggerFrame : (totalFrames > 0 ? totalFrames - simpleFadeFrames : LONG_MAX);
+                    planned ? plannedTriggerFrame : (totalFrames > 0 ? totalFrames - fallbackFade() : LONG_MAX);
 
                 // Gapless off and no crossfade: let the song play out, and leave a pause before the next one.
                 const bool leaveGap = !gapless_.load(std::memory_order_relaxed) && simpleFadeFrames <= 0 && !planned;
@@ -1155,23 +1578,64 @@ void AudioEngine::playQueue() {
                         }
                         const bool seekToEntry = entryFromSkip && entryFrames >= std::lround(kSeekEntrySeconds * sampleRate);
                         next = startSlot(*nextPath, seekToEntry ? static_cast<double>(entryFrames) / sampleRate : 0.0);
+                        nextGain = 1.0;
+                        nextGainApplied = 1.0;
+                        nextLoud.reset();
+                        nextLoudKnown = false;
                         if (smart) {
                             if (planned && !usePlan) {
                                 log("The queue changed - using a plain crossfade.");
                             }
                             analysis.request(*nextPath);
-                            analysis.waitFor(*nextPath, std::chrono::seconds(2), shouldAbort);
+                            analysis.waitFor(*nextPath, waitBudget(std::chrono::seconds(2)), shouldAbort);
                             nextAnalysis = analysis.get(*nextPath);
-                            nextGain = nextAnalysis ? dbToLinear(trackGainDb(*nextAnalysis, settings.options)) : 1.0;
+                            if (nextAnalysis && !rules.active && settings.options.matchLoudness) {
+                                nextGain = dbToLinear(trackGainDb(*nextAnalysis, settings.options));
+                                nextGainApplied = nextGain;
+                            }
+                        }
+                        if (rules.active) {
+                            loudCache->request(*nextPath);
+                            loudCache->waitFor(*nextPath, waitBudget(std::chrono::seconds(2)), shouldAbort);
+                            nextLoud = lookupLoudness(*nextPath, smart);
+                            if (nextLoud) {
+                                nextLoudGain = gainFor(*nextPath, *nextLoud, false, &nextAlbumUsed);
+                                nextGain = dbToLinear(nextLoudGain.appliedDb);
+                                nextGainApplied = nextGain;  // known before it is heard: no glide
+                                nextLoudKnown = true;
+                            }
                         }
 
-                        fadeFrames = std::max(1L, usePlan ? plannedFadeFrames : simpleFadeFrames);
+                        fadeFrames = std::max(1L, usePlan ? plannedFadeFrames : fallbackFade());
                         skipFrames = entryFrames;
-                        crossfader_.start(static_cast<int>(fadeFrames));
+                        if (usePlan && intelligent) {
+                            crossfader_.start(static_cast<int>(fadeFrames), plannedEnvelope, plannedCorrelationAware, sampleRate);
+                        } else if (intelligent) {
+                            crossfader_.start(static_cast<int>(fadeFrames), EnvelopeSpec::smooth(), false, sampleRate);
+                        } else {
+                            crossfader_.start(static_cast<int>(fadeFrames));
+                        }
+
+                        {
+                            TransitionReport report;
+                            if (usePlan && plannedReport.valid) {
+                                report = plannedReport;
+                            } else {
+                                report.valid = true;
+                                report.seconds = static_cast<double>(fadeFrames) / sampleRate;
+                                report.style = intelligent ? "Short handoff" : "Crossfade";
+                                report.label = std::string(intelligent ? "Short handoff" : "Crossfade") + " \u00B7 " + describeSeconds(report.seconds);
+                                report.summary = intelligent ? "No usable analysis for this song change, so a short, careful handoff."
+                                                             : "A plain equal-power crossfade.";
+                            }
+                            std::lock_guard<std::mutex> lock(transitionMutex_);
+                            report.sequence = transitionReport_.sequence + 1;
+                            transitionReport_ = report;
+                        }
 
                         if (!usePlan) {
-                            log("Crossfade (equal power) of " + describeSeconds(static_cast<double>(fadeFrames) / sampleRate) +
-                                " into " + *nextPath);
+                            log((intelligent ? "Short handoff of " : "Crossfade (equal power) of ") +
+                                describeSeconds(static_cast<double>(fadeFrames) / sampleRate) + " into " + *nextPath);
                         }
 
                         // The incoming track becomes the audible one half-way through the fade.
@@ -1179,6 +1643,7 @@ void AudioEngine::playQueue() {
                             std::this_thread::sleep_for(std::chrono::milliseconds(1));
                         }
                         if (next->info.sampleRate > 0) {
+                            flushBlock();
                             addMarker(framesPushed_.load() + static_cast<std::uint64_t>(fadeFrames / 2), *nextPath,
                                       static_cast<double>(next->info.sampleRate), next->info.durationSeconds,
                                       skipFrames + fadeFrames / 2, true);
@@ -1188,8 +1653,7 @@ void AudioEngine::playQueue() {
                         // Enter the incoming track on its first beat: discard its lead-in (unless the decoder
                         // already started there).
                         for (long i = 0; !seekToEntry && i < skipFrames && !stopRequested_; ++i) {
-                            if (!popFrameOrFinished(next->buffer, incomingFrame.data(), channelCount_,
-                                                    stopRequested_, next->finished)) {
+                            if (!next->popFrameBlocking(incomingFrame.data(), channelCount_, stopRequested_)) {
                                 break;
                             }
                         }
@@ -1209,59 +1673,32 @@ void AudioEngine::playQueue() {
             if (next && crossfader_.isActive()) {
                 bool gotIncoming = incomingReader.active()
                     ? incomingReader.next(incomingFrame.data(), incomingRate, [&](float* frame) {
-                          return popFrameOrFinished(next->buffer, frame, channelCount_, stopRequested_, next->finished);
+                          return next->popFrameBlocking(frame, channelCount_, stopRequested_);
                       })
-                    : popFrameOrFinished(next->buffer, incomingFrame.data(), channelCount_, stopRequested_, next->finished);
+                    : next->popFrameBlocking(incomingFrame.data(), channelCount_, stopRequested_);
+                if (nextGainApplied != nextGain) {
+                    nextGainApplied += (nextGain - nextGainApplied) * gainSlew;
+                    if (std::abs(nextGain - nextGainApplied) < 1e-5) {
+                        nextGainApplied = nextGain;
+                    }
+                }
                 if (!gotIncoming) {
                     std::fill(incomingFrame.begin(), incomingFrame.end(), 0.0f);
-                } else if (nextGain != 1.0) {
+                } else if (nextGainApplied != 1.0) {
                     for (float& sample : incomingFrame) {
-                        sample = static_cast<float>(sample * nextGain);
+                        sample = static_cast<float>(sample * nextGainApplied);
                     }
                 }
                 crossfader_.processFrame(outgoingFrame.data(), incomingFrame.data(), blended.data(), channelCount_);
                 finalFrame = blended.data();
             }
 
-            std::copy(finalFrame, finalFrame + channelCount_, processed.begin());
-            // DSP changes asked for by the UI thread are applied here, on the thread that runs the filters.
-            if (const std::uint32_t dirty = eqDirtyMask_.exchange(0, std::memory_order_acquire); dirty != 0) {
-                for (int band = 0; band < Equalizer::kBandCount; ++band) {
-                    if ((dirty & (1u << band)) != 0) {
-                        eq_.setBandGain(band, eqTargetDb_[static_cast<std::size_t>(band)].load(std::memory_order_relaxed));
-                    }
-                }
-            }
-            if (const int preset = bs2bPresetRequest_.exchange(-1, std::memory_order_acquire); preset >= 0 && channelCount_ == 2) {
-                bs2b_.prepare(sampleRate_, static_cast<BS2B::Preset>(preset));
-            }
-            eq_.process(processed.data(), 1);
-            if (channelCount_ == 2 && bs2bEnabled_.load(std::memory_order_relaxed)) {
-                bs2b_.process(processed.data(), 1);
-            }
-            if (const std::uint32_t generation = pluginGeneration_.load(std::memory_order_acquire); generation != seenPluginGeneration_) {
-                std::lock_guard<std::mutex> lock(pluginMutex_);
-                activeChain_ = pluginChain_;
-                seenPluginGeneration_ = generation;
-            }
-            if (activeChain_) {
-                for (auto& filter : activeChain_->filters) {
-                    filter->process(processed.data(), 1);
-                }
-            }
-            if (channelCount_ >= 2 && monoOutput_.load(std::memory_order_relaxed)) {
-                float sum = 0.0f;
-                for (float sample : processed) sum += sample;
-                const float average = sum / static_cast<float>(channelCount_);
-                for (float& sample : processed) sample = average;
-            }
-            // Safety net: a boost, an EQ gain or two loud tracks summing in a
-            // fade must never exceed full scale.
-            for (float& sample : processed) {
-                sample = std::clamp(sample, -1.0f, 1.0f);
-            }
-
-            if (!pushOutput(processed.data())) {
+            // Collect the finished frame. Every 512 frames the block goes through the DSP chain (headroom preamp,
+            // equalizer, bass, crossfeed, plugins, mono, true-peak limiter) and into the output queue as ONE
+            // push: no per-frame filter calls and no per-sample atomics.
+            std::copy(finalFrame, finalFrame + channelCount_,
+                      block.begin() + static_cast<std::ptrdiff_t>(blockFill) * channelCount_);
+            if (++blockFill == kBlockFrames && !flushBlock()) {
                 continue;  // interrupted by a skip/seek (or stop): the loop head handles it
             }
 
@@ -1314,15 +1751,27 @@ void AudioEngine::playQueue() {
             }
             currentAnalysis = nextAnalysis;
             currentGain = nextGain;
+            currentGainApplied = nextGainApplied;  // the glide carries on: no jump at the handoff
+            currentLoud = nextLoud;
+            currentLoudKnown = nextLoudKnown || !rules.active;
+            if (rules.active && nextLoud) {
+                bool albumUsed = false;
+                const LoudnessGain g = gainFor(current->path, *nextLoud, true, &albumUsed);
+                publishLoudness(current->path, nextLoud, g, albumUsed, false);
+            } else if (rules.active) {
+                publishLoudness(current->path, std::nullopt, LoudnessGain{0.0, 0.0, GainLimit::NoMeasurement, -120.0}, false, true);
+            } else {
+                publishLoudness(current->path, std::nullopt, LoudnessGain{0.0, 0.0, GainLimit::Off, -120.0}, false, false);
+            }
             analysisResolved = true;
             markerAlreadyAdded = nextMarkerAdded;
         } else {
             auto nextPath = popNextPath();
             if (nextPath && !gapless_.load(std::memory_order_relaxed) && simpleFadeFrames <= 0) {
-                const std::vector<float> silence(static_cast<std::size_t>(channelCount_), 0.0f);
                 const long gapFrames = std::lround(kTrackGapSeconds * sampleRate);
-                for (long i = 0; i < gapFrames && !controlRequested() && !stopRequested_; ++i) {
-                    if (!pushOutput(silence.data())) break;
+                for (long i = 0; i < gapFrames && !controlPending() && !stopRequested_; ++i) {
+                    std::fill_n(block.begin() + static_cast<std::ptrdiff_t>(blockFill) * channelCount_, channelCount_, 0.0f);
+                    if (++blockFill == kBlockFrames && !flushBlock()) break;
                 }
             }
             glideReader.stop();
@@ -1335,6 +1784,17 @@ void AudioEngine::playQueue() {
     if (current && current->thread.joinable()) {
         current->cancelled = true;
         current->thread.join();
+    }
+
+    // The queue ran out (not a stop or a seek): the last frames are still collected in the block, and the limiter
+    // holds a few milliseconds of lookahead. Let both out, then tell the sink the stream is over.
+    if (!stopRequested_ && !controlPending()) {
+        if (flushBlock()) {
+            blockFill = static_cast<int>(std::min<std::size_t>(dsp_.latencyFrames(), kBlockFrames));
+            std::fill(block.begin(), block.begin() + static_cast<std::ptrdiff_t>(blockFill) * channelCount_, 0.0f);
+            flushBlock();
+        }
+        sink_->setStreaming(false);
     }
 }
 

@@ -371,11 +371,14 @@ TEST(AudioEngineTransportTest, SeekInATrackWhoseSuccessorIsAlreadyMixedIntoTheBu
     const auto b = writeTone("lyric_tr_ahead_b.wav", 880.0, 2.0);
     Rig rig(kRealtimeDevice);
     rig.engine->setCrossfadeDuration(1.0);
+    // The engine now mixes only ~150 ms ahead of the speakers by default (so EQ/bass changes are heard at once).
+    // This test is about the case where it IS far ahead, so ask for a deep queue.
+    rig.engine->setOutputQueueMs(30000);
     rig.engine->enqueue(a);
     rig.engine->enqueue(b);
     ASSERT_TRUE(rig.engine->start());
     ASSERT_TRUE(waitUntil([&] { return rig.sink->recordedCount() > 400; }));
-    // At 8 kHz mono the 5 s buffer is a minute of audio, so the engine soon
+    // At 8 kHz mono a 30 s queue is far more than the tracks, so the engine soon
     // pulls B out of the queue and mixes it in while A is still near its start.
     // Wait for that rather than assuming it has happened (a slow or
     // sanitizer-instrumented build gets there later).

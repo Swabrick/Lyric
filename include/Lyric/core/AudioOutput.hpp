@@ -1,6 +1,9 @@
 #pragma once
 
+#include "Lyric/core/AudioDeviceInfo.hpp"
 #include "Lyric/core/RingBuffer.hpp"
+
+#include <string>
 
 namespace lyric::core {
 
@@ -11,15 +14,12 @@ namespace lyric::core {
 // free-standing forward-declared type sidesteps that entirely.
 class AudioOutputImpl;
 
-/// Pulls interleaved float32 samples out of a RingBuffer<float> and sends
-/// them to the OS audio device (WASAPI on Windows, via miniaudio).
+/// The real sound device (miniaudio). The data callback only moves samples out of the ring buffer in bulk,
+/// applies the volume ramp and counts starvation: it never allocates, locks or calls into Qt.
 ///
-/// The RingBuffer is the single point of contact between this class and
-/// whatever is producing samples (currently: AudioDecoder, running on a
-/// dedicated decode thread). If the buffer runs dry, AudioOutput fills the
-/// gap with silence rather than blocking - blocking inside an audio
-/// callback causes audible glitches, so an underrun becomes a brief silent
-/// gap instead of a stutter or crash.
+/// stop() only PARKS the device (it keeps the opened route), so starting playback again - the common case, e.g.
+/// after the queue ended - does not pay for opening the device a second time. close() (and the destructor)
+/// release it.
 class AudioOutput {
 public:
     AudioOutput();
@@ -28,20 +28,26 @@ public:
     AudioOutput(const AudioOutput&) = delete;
     AudioOutput& operator=(const AudioOutput&) = delete;
 
-    /// Opens the default playback device at the given format and starts
-    /// playback immediately, pulling from `source`. Returns false on
-    /// failure. `source` must outlive this AudioOutput.
     bool start(RingBuffer<float>& source, int sampleRate, int channelCount);
 
-    /// Stops playback and closes the device. Safe to call even if start()
-    /// was never called, or already failed.
+    /// Stops the stream; the opened device is kept for a quick restart.
     void stop();
+    /// Releases the device.
+    void close();
 
-    /// See IAudioSink: pause, volume and queue-flush act inside the audio
-    /// callback, so they take effect within one device buffer.
     void setPaused(bool paused);
     void setVolume(float linearGain);
     void discardBuffered();
+    void setStreaming(bool streaming);
+
+    /// The device to open (empty = system default). While a device is open it is switched safely: the new one is
+    /// opened and checked first, the old one kept until the new one runs, and the old one restored on failure.
+    bool selectDevice(const std::string& opaqueId);
+
+    AudioRouteInfo route() const;
+
+    /// Tests only: use miniaudio's silent null backend instead of a real device.
+    void useNullBackendForTesting(bool on);
 
 private:
     AudioOutputImpl* impl_;

@@ -2,6 +2,7 @@
 
 #include "Lyric/core/AudioDecoder.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -94,6 +95,7 @@ void LoudnessMeter::process(const float* interleaved, std::size_t frameCount) {
         }
 
         if (++framesInSubBlock_ == subBlockFrames_) {
+            subBlockPowers_.push_back(subBlockEnergy_ / static_cast<double>(subBlockFrames_));
             recentSubBlocks_[subBlocksSeen_ % 4] = subBlockEnergy_;
             ++subBlocksSeen_;
             subBlockEnergy_ = 0.0;
@@ -141,6 +143,56 @@ std::optional<double> LoudnessMeter::integratedLoudness() const {
     return powerToLufs(gatedSum / static_cast<double>(gatedCount));
 }
 
+std::optional<double> LoudnessMeter::loudnessRange() const {
+    constexpr std::size_t kWindow = 30;  // 3 s of 100 ms sub-blocks
+    if (subBlockPowers_.size() < kWindow) {
+        return std::nullopt;
+    }
+    // Short-term loudness, one value per 100 ms hop.
+    std::vector<double> powers;
+    powers.reserve(subBlockPowers_.size() - kWindow + 1);
+    double running = 0.0;
+    for (std::size_t i = 0; i < subBlockPowers_.size(); ++i) {
+        running += subBlockPowers_[i];
+        if (i >= kWindow) {
+            running -= subBlockPowers_[i - kWindow];
+        }
+        if (i + 1 >= kWindow) {
+            powers.push_back(running / static_cast<double>(kWindow));
+        }
+    }
+    const double absolute = lufsToPower(kAbsoluteGateLufs);
+    double sum = 0.0;
+    std::size_t count = 0;
+    for (double p : powers) {
+        if (p > absolute) {
+            sum += p;
+            ++count;
+        }
+    }
+    if (count == 0) {
+        return std::nullopt;
+    }
+    const double relative = lufsToPower(powerToLufs(sum / static_cast<double>(count)) - 20.0);
+    std::vector<double> lufs;
+    for (double p : powers) {
+        if (p > absolute && p > relative) {
+            lufs.push_back(powerToLufs(p));
+        }
+    }
+    if (lufs.size() < 2) {
+        return 0.0;
+    }
+    std::sort(lufs.begin(), lufs.end());
+    const auto at = [&](double q) {
+        const double pos = q * static_cast<double>(lufs.size() - 1);
+        const std::size_t lo = static_cast<std::size_t>(pos);
+        const std::size_t hi = std::min(lo + 1, lufs.size() - 1);
+        return lufs[lo] + (lufs[hi] - lufs[lo]) * (pos - static_cast<double>(lo));
+    };
+    return std::max(0.0, at(0.95) - at(0.10));
+}
+
 void LoudnessMeter::reset() {
     for (ChannelState& state : states_) {
         state = ChannelState{};
@@ -150,6 +202,7 @@ void LoudnessMeter::reset() {
     recentSubBlocks_.fill(0.0);
     subBlocksSeen_ = 0;
     blockPowers_.clear();
+    subBlockPowers_.clear();
 }
 
 double loudnessGainDb(double measuredLufs, double targetLufs) {

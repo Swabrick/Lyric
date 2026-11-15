@@ -1,63 +1,48 @@
 #pragma once
 
+#include "Lyric/core/Biquad.hpp"
+
 #include <array>
 #include <cstddef>
 #include <vector>
 
 namespace lyric::core {
 
-/// A 10-band parametric (peaking/bell) equalizer, processing interleaved
-/// multi-channel float32 audio in place. Each band is centered on a
-/// standard ISO frequency (31Hz-16kHz) and independently adjustable in
-/// gain (dB); bandwidth (Q) is fixed per band to a sensible default.
+/// A 10-band peaking equalizer. Bands at 0 dB cost nothing (they are skipped), a fully flat equalizer leaves the
+/// audio bit-for-bit untouched, and each remaining band is run over the whole block at once.
 class Equalizer {
 public:
     static constexpr int kBandCount = 10;
 
-    /// Must be called before processing any audio, and again whenever the
-    /// sample rate or channel count changes (e.g. a new track with a
-    /// different format starts) - this resets all filter state.
+    /// Must be called before processing, and again if the sample rate or channel count changes.
+    /// Resets all filter memory; keeps the band gains.
     void prepare(double sampleRate, int channelCount);
 
-    /// Sets band `bandIndex` (0-9, low to high) to `gainDb`. Safe to call
-    /// between process() calls; not designed for concurrent/mid-block use
-    /// from another thread.
+    /// Sets one band's gain and redesigns its filter (not real-time safe: call from the thread that processes,
+    /// between blocks). The filter memory is kept, so a small change is click free.
     void setBandGain(int bandIndex, double gainDb);
 
     double bandGain(int bandIndex) const;
     double bandCenterFrequency(int bandIndex) const;
 
-    /// Processes `sampleCount` interleaved frames in place. `sampleCount`
-    /// is PER CHANNEL (matching AudioDecoder's convention) - the buffer
-    /// holds sampleCount * channelCount floats.
+    /// Filters `sampleCount` interleaved frames in place.
     void process(float* interleaved, int sampleCount);
 
+    /// True when every band is at 0 dB (process() then does nothing).
+    bool isFlat() const;
+
+    /// The current filter of a band (the identity while it is flat or cannot be represented at this sample rate).
+    const BiquadCoeffs& bandCoefficients(int bandIndex) const { return coeffs_[static_cast<std::size_t>(bandIndex)]; }
+
 private:
-    // A single second-order IIR filter section (Direct Form I) - the
-    // building block for one EQ band on one channel. Kept private for now:
-    // nothing outside Equalizer needs a standalone biquad yet. If BS2B or
-    // another module needs one later, pulling this out into its own file
-    // is a quick, low-risk refactor.
-    struct BiquadState {
-        double b0 = 1.0, b1 = 0.0, b2 = 0.0;
-        double a1 = 0.0, a2 = 0.0;
-        double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
-
-        void setPeaking(double sampleRate, double centerFrequencyHz, double q, double gainDb);
-        void setBypass();  // pass audio through unchanged
-        void reset();
-        float process(float input);
-    };
-
     void rebuildBand(int bandIndex);
 
     double sampleRate_ = 48000.0;
     int channelCount_ = 2;
     std::array<double, kBandCount> gainsDb_{};
-
-    // One BiquadState per (channel, band) pair - each channel needs its
-    // own filter history, since IIR filters are stateful.
-    std::vector<std::array<BiquadState, kBandCount>> channelFilters_;
+    std::array<BiquadCoeffs, kBandCount> coeffs_{};
+    // One state per (channel, band): IIR filters remember their past.
+    std::vector<std::array<BiquadState, kBandCount>> states_;
 };
 
-} // namespace lyric::core
+}  // namespace lyric::core

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -59,6 +60,44 @@ public:
         return true;
     }
 
+    /// Pushes up to `count` items in ONE step (one release store, however many items) and returns how many fit.
+    /// Much cheaper than calling push() per item: one atomic pair instead of one per sample, and plain copies
+    /// for the data. Same single-producer rule as push().
+    std::size_t pushMany(const T* data, std::size_t count) {
+        const std::size_t writeIdx = writeIndex_.load(std::memory_order_relaxed);
+        const std::size_t readIdx = readIndex_.load(std::memory_order_acquire);
+        const std::size_t freeSlots = (readIdx > writeIdx ? readIdx - writeIdx : capacity_ - writeIdx + readIdx) - 1;
+        const std::size_t n = std::min(count, freeSlots);
+        if (n == 0) {
+            return 0;
+        }
+        const std::size_t firstPart = std::min(n, capacity_ - writeIdx);
+        std::copy(data, data + firstPart, buffer_.begin() + static_cast<std::ptrdiff_t>(writeIdx));
+        std::copy(data + firstPart, data + n, buffer_.begin());
+        const std::size_t next = writeIdx + n;
+        writeIndex_.store(next >= capacity_ ? next - capacity_ : next, std::memory_order_release);
+        return n;
+    }
+
+    /// Pops up to `count` items in one step; returns how many were there. Same single-consumer rule as pop().
+    std::size_t popMany(T* out, std::size_t count) {
+        const std::size_t readIdx = readIndex_.load(std::memory_order_relaxed);
+        const std::size_t writeIdx = writeIndex_.load(std::memory_order_acquire);
+        const std::size_t available = writeIdx >= readIdx ? writeIdx - readIdx : capacity_ - readIdx + writeIdx;
+        const std::size_t n = std::min(count, available);
+        if (n == 0) {
+            return 0;
+        }
+        const std::size_t firstPart = std::min(n, capacity_ - readIdx);
+        std::copy(buffer_.begin() + static_cast<std::ptrdiff_t>(readIdx),
+                  buffer_.begin() + static_cast<std::ptrdiff_t>(readIdx + firstPart), out);
+        std::copy(buffer_.begin(), buffer_.begin() + static_cast<std::ptrdiff_t>(n - firstPart), out + firstPart);
+        const std::size_t next = readIdx + n;
+        readIndex_.store(next >= capacity_ ? next - capacity_ : next, std::memory_order_release);
+        poppedTotal_.store(poppedTotal_.load(std::memory_order_relaxed) + n, std::memory_order_release);
+        return n;
+    }
+
     /// How many items have EVER been popped. Unlike size() this is one
     /// atomic number that only ever increases, so another thread can read it
     /// and get a consistent answer: "how much has the consumer taken so far".
@@ -81,8 +120,11 @@ public:
     bool full() const { return size() == capacity_ - 1; }
 
 private:
+    // A compare instead of a modulo: an integer division on every sample was the single most expensive thing
+    // in the producer and consumer loops.
     std::size_t advance(std::size_t index) const {
-        return (index + 1) % capacity_;
+        const std::size_t next = index + 1;
+        return next == capacity_ ? 0 : next;
     }
 
     std::vector<T> buffer_;

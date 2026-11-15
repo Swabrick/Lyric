@@ -25,6 +25,7 @@ Window {
     property var library: null         // LibraryController (C++)
     property var playlists: null
     property var settings: null         // SettingsController (C++)
+    property var sound: null            // SoundController (C++): output device, listening level, bass studio, diagnostics
     property var video: null            // VideoController (C++)
     property var series: null           // SeriesController (C++)
     property var glass: null            // GlassController (C++)
@@ -255,7 +256,7 @@ Window {
         PageSlot { name: "library"; LibraryPage { id: libraryPage; objectName: "libraryPage"; anchors.fill: parent; library: window.library; player: window.player; series: window.series; video: window.video; query: topBar.searchText } }
         PageSlot { name: "downloads"; DownloadsPage { anchors.fill: parent; youtube: window.youtube } }
         PageSlot { name: "playlists"; PlaylistsPage { id: playlistsPage; anchors.fill: parent; library: window.library; player: window.player; query: topBar.searchText } }
-        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; glass: window.glass; media: window.media; plugins: window.plugins; youtube: window.youtube; pulse: window.pulse } }
+        PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; sound: window.sound; glass: window.glass; media: window.media; plugins: window.plugins; youtube: window.youtube; pulse: window.pulse } }
         PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent; player: window.player; library: window.library; settings: window.settings; blur: window.glass ? window.glass.blurAvailable : false } }
         PageSlot {
             name: "video"

@@ -9,6 +9,19 @@ add_library(lyric_core STATIC
     BS2B.cpp
     Crossfader.cpp
     LoudnessMeter.cpp
+    TruePeak.cpp
+    PeakLimiter.cpp
+    HeadroomManager.cpp
+    LoudnessNormalizer.cpp
+    TrackLoudness.cpp
+    BassProcessor.cpp
+    PlaybackDsp.cpp
+    AudioThread.cpp
+    ActivityAnalysis.cpp
+    TransitionEnvelope.cpp
+    IntelligentPlanner.cpp
+    AnalysisSerialization.cpp
+    AudioDeviceManager.cpp
     InputStreams.cpp
     PluginLoader.cpp
     Fft.cpp
@@ -77,6 +90,15 @@ target_link_libraries(lyric_core
         SQLite::SQLite3
         ${CMAKE_DL_LIBS}   # dlopen() on Linux; empty on Windows
 )
+
+# Real-time audio cannot be run unoptimised: at -O0 every sample goes through function calls and bounds-checked
+# containers, and the audio thread misses its deadline. So the core (decoders, DSP, ring buffers, miniaudio's
+# own converters) is compiled with -O2 even in a Debug build; it keeps its debug symbols. Turn off to step
+# through the DSP code in a debugger.
+option(LYRIC_OPTIMIZE_CORE_IN_DEBUG "Optimise lyric_core in Debug builds" ON)
+if(LYRIC_OPTIMIZE_CORE_IN_DEBUG AND NOT MSVC)
+    target_compile_options(lyric_core PRIVATE $<$<CONFIG:Debug>:-O2>)
+endif()
 
 # miniaudio talks to WASAPI directly, but on some MinGW/Clang setups still
 # needs these two system libraries linked explicitly.

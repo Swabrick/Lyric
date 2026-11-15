@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Lyric/core/TransitionEnvelope.hpp"
+
 namespace lyric::core {
 
 /// Computes equal-power crossfade gains and blends two audio streams
@@ -16,6 +18,11 @@ public:
     /// durationSamples is PER CHANNEL - i.e. in frames, not in raw
     /// interleaved float count. Call this once when a crossfade begins.
     void start(int durationSamples);
+
+    /// As above, with a chosen envelope shape. With `correlationAware`, the mixer also tracks how alike the two
+    /// songs' waveforms are while they overlap and keeps the mix's power steady (see correlationCompensated):
+    /// useful for remasters, covers and identical intros. `sampleRate` only sets how fast the estimate follows.
+    void start(int durationSamples, const EnvelopeSpec& envelope, bool correlationAware = false, double sampleRate = 44100.0);
 
     /// True once start() has been called and the fade hasn't finished yet.
     bool isActive() const;
@@ -38,9 +45,17 @@ public:
     /// progress indicator.
     void currentGains(float& outgoingGain, float& incomingGain) const;
 
+    /// The correlation estimate currently in use (0..1); 0 when correlation awareness is off.
+    double correlation() const { return rho_; }
+
 private:
     int durationSamples_ = 0;
     int elapsedSamples_ = 0;
+    EnvelopeSpec envelope_ = EnvelopeSpec::equalPower();
+    bool correlationAware_ = false;
+    double statWeight_ = 0.0;     // how fast the running sums follow (per frame)
+    double sumOut_ = 0.0, sumIn_ = 0.0, sumCross_ = 0.0;
+    double rho_ = 0.0;
 };
 
 } // namespace lyric::core

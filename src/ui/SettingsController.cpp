@@ -51,6 +51,11 @@ SettingsController::SettingsController(PlayerController* player, const QString& 
     loadAll();
     applyAll();
 
+    // What the last song change was, for the Transitions section (a cheap once-a-second look).
+    transitionPoll_.setInterval(1000);
+    connect(&transitionPoll_, &QTimer::timeout, this, &SettingsController::pollTransition);
+    transitionPoll_.start();
+
     if (player_) {
         // Remember the player's own modes and volume as they change.
         connect(player_, &PlayerController::shuffleChanged, this, [this] {
@@ -84,7 +89,15 @@ void SettingsController::loadAll() {
     eqPreset_ = fromUtf8(store_.getString("eq.preset", "Flat"));
     const QString feed = fromUtf8(store_.getString("audio.crossfeed", "off"));
     crossfeed_ = (feed == "weak" || feed == "normal" || feed == "strong") ? feed : QStringLiteral("off");
-    transitionMode_ = store_.getString("transition.mode", "simple") == "smart" ? QStringLiteral("smart") : QStringLiteral("simple");
+    // New installs start in Smart mode with transition intelligence on; an explicit choice is kept as it was.
+    transitionMode_ = store_.getString("transition.mode", "smart") == "smart" ? QStringLiteral("smart") : QStringLiteral("simple");
+    transitionIntelligence_ = fromUtf8(lyric::core::transitionIntelligenceName(
+        lyric::core::parseTransitionIntelligence(store_.getString("transition.intelligence", "balanced").c_str())));
+    transitionLength_ = fromUtf8(lyric::core::transitionLengthName(
+        lyric::core::parseTransitionLength(store_.getString("transition.length", "balanced").c_str())));
+    transitionStyle_ = fromUtf8(lyric::core::transitionStylePreferenceName(
+        lyric::core::parseTransitionStylePreference(store_.getString("transition.style", "auto").c_str())));
+    vocalProtection_ = store_.getBool("transition.vocalprotection", true);
     crossfadeSeconds_ = std::clamp(store_.getDouble("transition.seconds", 3.0), 0.0, 12.0);
     loudnessMatching_ = store_.getBool("loudness.enabled", true);
     targetLufs_ = std::clamp(store_.getDouble("loudness.target", -16.0), -30.0, -8.0);
@@ -141,11 +154,70 @@ void SettingsController::applyTransitions() {
     engine.setTransitionMode(transitionMode_ == QLatin1String("smart") ? lyric::core::TransitionMode::Smart
                                                                       : lyric::core::TransitionMode::SimpleCrossfade);
     lyric::core::TransitionOptions options;
-    options.matchLoudness = loudnessMatching_;
+    // Loudness balance now lives in the engine for EVERY transition mode (Sound > Listening level), so the older
+    // Smart-only matching stays off: it would apply a second, different gain.
+    options.matchLoudness = false;
     options.targetLoudnessLufs = targetLufs_;
     options.beatSync = beatSync_;
     options.tempoSync = tempoSync_;
+    options.intelligence = lyric::core::parseTransitionIntelligence(toUtf8(transitionIntelligence_).c_str());
+    options.length = lyric::core::parseTransitionLength(toUtf8(transitionLength_).c_str());
+    options.stylePreference = lyric::core::parseTransitionStylePreference(toUtf8(transitionStyle_).c_str());
+    options.vocalProtection = vocalProtection_;
     engine.setTransitionOptions(options);
+}
+
+void SettingsController::setTransitionIntelligence(const QString& v) {
+    const QString clean = fromUtf8(lyric::core::transitionIntelligenceName(lyric::core::parseTransitionIntelligence(toUtf8(v).c_str())));
+    if (clean == transitionIntelligence_) return;
+    transitionIntelligence_ = clean;
+    store_.setString("transition.intelligence", toUtf8(clean));
+    applyTransitions();
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setTransitionLength(const QString& v) {
+    const QString clean = fromUtf8(lyric::core::transitionLengthName(lyric::core::parseTransitionLength(toUtf8(v).c_str())));
+    if (clean == transitionLength_) return;
+    transitionLength_ = clean;
+    store_.setString("transition.length", toUtf8(clean));
+    applyTransitions();
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setTransitionStyle(const QString& v) {
+    const QString clean = fromUtf8(lyric::core::transitionStylePreferenceName(lyric::core::parseTransitionStylePreference(toUtf8(v).c_str())));
+    if (clean == transitionStyle_) return;
+    transitionStyle_ = clean;
+    store_.setString("transition.style", toUtf8(clean));
+    applyTransitions();
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::setVocalProtection(bool on) {
+    if (on == vocalProtection_) return;
+    vocalProtection_ = on;
+    store_.setBool("transition.vocalprotection", on);
+    applyTransitions();
+    scheduleSave();
+    emit changed();
+}
+
+void SettingsController::pollTransition() {
+    if (!player_) {
+        return;
+    }
+    const lyric::core::TransitionReport r = player_->engine().lastTransition();
+    if (!r.valid || r.sequence == lastTransitionSequence_) {
+        return;
+    }
+    lastTransitionSequence_ = r.sequence;
+    lastTransition_ = fromUtf8(r.label);
+    lastTransitionDetail_ = fromUtf8(r.summary);
+    emit lastTransitionChanged();
 }
 
 void SettingsController::scheduleSave() {

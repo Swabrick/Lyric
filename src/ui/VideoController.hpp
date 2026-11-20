@@ -17,6 +17,10 @@
 
 #include <QElapsedTimer>
 #include <functional>
+#include "Lyric/core/VideoQueue.hpp"
+
+#include <QHash>
+
 #include <memory>
 #include <vector>
 
@@ -50,6 +54,12 @@ class VideoController : public QObject {
     Q_PROPERTY(bool overlayVisible READ overlayVisible NOTIFY overlayChanged)
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
     Q_PROPERTY(QVariantList continueWatching READ continueWatching NOTIFY continueChanged)
+    Q_PROPERTY(QString thumb READ thumb NOTIFY stateChanged)               // the picture of the video that is open
+    Q_PROPERTY(QString currentKey READ currentKey NOTIFY stateChanged)     // its path or address
+    Q_PROPERTY(bool lastStartAutomatic READ lastStartAutomatic NOTIFY stateChanged)  // the last video began by itself (queue, autoplay)
+    Q_PROPERTY(QVariantList queue READ queue NOTIFY queueChanged)          // the "Up next" list (chosen by the person)
+    Q_PROPERTY(QVariantList suggestions READ suggestions NOTIFY queueChanged)
+    Q_PROPERTY(bool autoplay READ autoplay WRITE setAutoplay NOTIFY queueChanged)
 
 public:
     /// `backend` null = the real libmpv player.
@@ -80,6 +90,18 @@ public:
     bool overlayVisible() const { return overlayVisible_; }
     QString error() const { return error_; }
     QVariantList continueWatching() const { return continueWatching_; }
+    QString thumb() const { return thumb_; }
+    QString currentKey() const { return currentPath_; }
+    bool lastStartAutomatic() const { return lastStartAutomatic_; }
+    QVariantList queue() const;
+    QVariantList suggestions() const { return suggestions_; }
+    bool autoplay() const { return autoplay_; }
+    void setAutoplay(bool on);
+
+    /// The videos to suggest when the queue and playlist run out (the feed's videos): maps with videoId, title,
+    /// subtitle (channel), thumb and duration (text). Called on the GUI thread.
+    using SuggestionsProvider = std::function<QVariantList()>;
+    void setSuggestionsProvider(SuggestionsProvider provider) { suggestionsProvider_ = std::move(provider); }
 
     /// What follows a finished file when the playlist has nothing more (the
     /// next episode of a series). Returns "" for nothing.
@@ -110,6 +132,24 @@ public slots:
     void openList(const QString& contextKey, const QStringList& paths, int startIndex);
     void close();
 
+    // ---- The watch queue ("Up next") ----
+    /// Plays an online video (a feed item: videoId, title, subtitle, thumb, duration) or a file ({path, title}) now;
+    /// the Up next list stays as it is.
+    void playItem(const QVariantMap& item);
+    /// Adds it to the end of / the front of the Up next list.
+    void queueItem(const QVariantMap& item);
+    void queueItemNext(const QVariantMap& item);
+    void removeFromQueue(int index);
+    void moveInQueue(int from, int to);
+    void clearQueue();
+    /// Plays the entry at `index` of the Up next list (the ones before it are skipped).
+    void playFromQueue(int index);
+    /// Plays / queues the suggestion at `index`.
+    void playSuggestion(int index);
+    void queueSuggestion(int index);
+    /// Looks the suggestions up again (the feed may have changed).
+    void refreshSuggestions();
+
     void togglePause();
     void play();
     void pause();
@@ -133,6 +173,7 @@ public slots:
     void tick();
 
 signals:
+    void queueChanged();
     void stateChanged();
     void positionChanged();
     void tracksChanged();
@@ -185,6 +226,28 @@ private:
     bool wasPlaying_ = false;
     QString error_;
     QVariantList continueWatching_;
+
+    // The Up next list, and what is known about the videos in it (kept between runs for online videos, so
+    // "continue watching" can show a title and a picture for them).
+    struct VideoMeta {
+        QString title, channel, thumb;
+        double durationSeconds = 0.0;
+    };
+    QString pickNext(const QString& finishedPath);
+    void rememberMeta(const QString& key, const VideoMeta& meta);
+    void loadMeta();
+    void saveMeta() const;
+    lyric::core::VideoQueueEntry entryFromItem(const QVariantMap& item);
+    static QVariantMap mapFromEntry(const lyric::core::VideoQueueEntry& e);
+    lyric::core::VideoQueue queue_;
+    QHash<QString, VideoMeta> meta_;
+    QString metaFile_;
+    QString thumb_;
+    SuggestionsProvider suggestionsProvider_;
+    QVariantList suggestions_;
+    std::vector<lyric::core::VideoQueueEntry> suggestionEntries_;
+    bool autoplay_ = true;
+    bool lastStartAutomatic_ = false;
     int tickCount_ = 0;
 
     std::function<QString(const QString&)> nextProvider_;

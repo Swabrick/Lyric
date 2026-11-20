@@ -102,6 +102,43 @@ inline Stereo makeDrums(int rate, double seconds, double bpm = 120.0, double amp
     return out;
 }
 
+/// Drums in 4/4 whose first beat of every bar hits harder (a bigger kick), starting `offsetSeconds` into the beat grid
+/// (the first bar starts at t = 0 when offsetSeconds is 0). Centred and percussive.
+inline Stereo makeBarDrums(int rate, double seconds, double bpm = 120.0, double amplitude = 0.6, double accent = 1.9) {
+    const std::size_t frames = static_cast<std::size_t>(rate * seconds);
+    Stereo out(frames * 2, 0.0f);
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> noise(-1.0f, 1.0f);
+    const double beat = 60.0 / bpm;
+    for (std::size_t i = 0; i < frames; ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const double inBeat = std::fmod(t, beat);
+        const int beatIndex = static_cast<int>(t / beat);
+        const double kickGain = beatIndex % 4 == 0 ? accent : 1.0;
+        double v = 0.45 * kickGain * std::sin(2.0 * std::numbers::pi * (45.0 * inBeat + 80.0 * (1.0 - std::exp(-inBeat * 30.0)) / 30.0)) * std::exp(-inBeat * 18.0);
+        if (beatIndex % 2 == 1) v += 0.3 * noise(rng) * std::exp(-inBeat * 22.0);
+        const double inHalf = std::fmod(t, beat / 2.0);
+        v += 0.1 * noise(rng) * std::exp(-inHalf * 90.0);
+        const float s = static_cast<float>(amplitude * v);
+        out[i * 2] = s;
+        out[i * 2 + 1] = s;
+    }
+    return out;
+}
+
+/// A 64 s song in 8-bar sections at 120 BPM: drums; drums and voice; drums and a pad; drums and voice. The bar
+/// grid starts at 0 and every section change falls on a phrase boundary (16 s, 32 s, 48 s).
+inline Stereo makePhrasedSong(int rate) {
+    Stereo song = makeBarDrums(rate, 64.0);
+    const std::size_t sec = static_cast<std::size_t>(16.0 * rate) * 2;
+    Stereo voice = makeVoice(rate, 16.0);
+    Stereo pad = makeWidePad(rate, 16.0, 0.3);
+    for (std::size_t i = 0; i < voice.size() && sec + i < song.size(); ++i) song[sec + i] += voice[i];
+    for (std::size_t i = 0; i < pad.size() && 2 * sec + i < song.size(); ++i) song[2 * sec + i] += pad[i];
+    for (std::size_t i = 0; i < voice.size() && 3 * sec + i < song.size(); ++i) song[3 * sec + i] += voice[i];
+    return song;
+}
+
 /// A sustained centred bass note.
 inline Stereo makeBass(int rate, double seconds, double hz = 55.0, double amplitude = 0.3) {
     const std::size_t frames = static_cast<std::size_t>(rate * seconds);

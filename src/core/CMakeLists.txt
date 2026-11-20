@@ -21,6 +21,10 @@ add_library(lyric_core STATIC
     TransitionEnvelope.cpp
     IntelligentPlanner.cpp
     AnalysisSerialization.cpp
+    VideoQueue.cpp
+    AnalysisPool.cpp
+    FileFingerprint.cpp
+    PhraseAnalysis.cpp
     AudioDeviceManager.cpp
     InputStreams.cpp
     PluginLoader.cpp

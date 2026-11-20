@@ -339,6 +339,84 @@ TEST(CrossfaderEnvelopeTest, UnrelatedSongsAreLeftOnTheEqualPowerLaw) {
     for (std::size_t w = 0; w < plain.size(); ++w) EXPECT_NEAR(aware[w], plain[w], 0.04 * plain[w] + 1e-4);
 }
 
+// ---------------------------------------------------------------------------------------------- bass hand-over
+
+namespace {
+double goertzelPower(const std::vector<float>& x, std::size_t from, std::size_t to, double hz, int rate) {
+    const double w = 2.0 * 3.14159265358979 * hz / rate;
+    double c = 0.0, s = 0.0;
+    for (std::size_t i = from; i < to; ++i) {
+        c += x[i] * std::cos(w * static_cast<double>(i));
+        s += x[i] * std::sin(w * static_cast<double>(i));
+    }
+    return (c * c + s * s) / static_cast<double>((to - from) * (to - from));
+}
+std::vector<float> sum2(const std::vector<float>& a, const std::vector<float>& b) {
+    std::vector<float> r(a.size());
+    for (std::size_t i = 0; i < a.size(); ++i) r[i] = a[i] + b[i];
+    return r;
+}
+std::vector<float> mixThrough(const std::vector<float>& out, const std::vector<float>& in, bool handover, int rate) {
+    Crossfader f;
+    f.start(static_cast<int>(out.size()), EnvelopeSpec::equalPower(), false, rate, handover);
+    std::vector<float> mixed(out.size());
+    for (std::size_t i = 0; i < out.size(); ++i) f.processFrame(&out[i], &in[i], &mixed[i], 1);
+    return mixed;
+}
+}  // namespace
+
+TEST(BassHandoverTest, OnlyOneBasslineIsHeardAtATime) {
+    const int rate = 44100;
+    const auto outgoing = sum2(tone(60.0, rate, 6.0), tone(1000.0, rate, 6.0));
+    const auto incoming = sum2(tone(80.0, rate, 6.0, 0.7), tone(1500.0, rate, 6.0, 0.4));
+    const auto mixed = mixThrough(outgoing, incoming, true, rate);
+    const std::size_t n = mixed.size(), q = n / 4;
+    const double early60 = goertzelPower(mixed, q / 2, q, 60.0, rate), early80 = goertzelPower(mixed, q / 2, q, 80.0, rate);
+    const double late60 = goertzelPower(mixed, n - q, n - q / 2, 60.0, rate), late80 = goertzelPower(mixed, n - q, n - q / 2, 80.0, rate);
+    EXPECT_LT(early80, 0.04 * early60) << "the incoming bass must wait";
+    EXPECT_LT(late60, 0.04 * late80) << "the outgoing bass must be gone by the end";
+    // Without the hand-over both basslines sound together in the middle.
+    const auto plain = mixThrough(outgoing, incoming, false, rate);
+    const double mid60 = goertzelPower(plain, 2 * q - q / 4, 2 * q + q / 4, 60.0, rate);
+    const double mid80 = goertzelPower(plain, 2 * q - q / 4, 2 * q + q / 4, 80.0, rate);
+    EXPECT_GT(std::min(mid60, mid80), 0.2 * std::max(mid60, mid80));
+}
+
+TEST(BassHandoverTest, EverythingAboveTheBassFollowsTheNormalEnvelope) {
+    const int rate = 44100;
+    const auto outgoing = sum2(tone(60.0, rate, 6.0), tone(1000.0, rate, 6.0));
+    const auto incoming = sum2(tone(80.0, rate, 6.0, 0.7), tone(1500.0, rate, 6.0, 0.4));
+    const auto with = mixThrough(outgoing, incoming, true, rate);
+    const auto without = mixThrough(outgoing, incoming, false, rate);
+    const std::size_t n = with.size();
+    for (const double hz : {1000.0, 1500.0}) {
+        const double a = goertzelPower(with, n / 3, n / 2, hz, rate), b = goertzelPower(without, n / 3, n / 2, hz, rate);
+        EXPECT_NEAR(a / b, 1.0, 0.1) << hz << " Hz";
+    }
+}
+
+TEST(BassHandoverTest, TheFadeStartsExactlyOnTheOutgoingSongAndEndsOnTheIncomingOne) {
+    const int rate = 44100;
+    const auto outgoing = sum2(tone(60.0, rate, 3.0), tone(1000.0, rate, 3.0));
+    const auto incoming = sum2(tone(80.0, rate, 3.0, 0.7), tone(1500.0, rate, 3.0, 0.4));
+    const auto mixed = mixThrough(outgoing, incoming, true, rate);
+    for (std::size_t i = 0; i < 100; ++i) EXPECT_NEAR(mixed[i], outgoing[i], 2e-3) << i;   // (the incoming song has barely begun to enter)
+    for (std::size_t i = mixed.size() - 200; i < mixed.size(); ++i) EXPECT_NEAR(mixed[i], incoming[i], 5e-3) << i;
+}
+
+TEST(BassHandoverTest, ThePlannerAsksForItOnlyWhenBothSongsDriveARhythm) {
+    TransitionOptions o = balanced();
+    o.length = TransitionLength::Long;
+    const TrackAnalysis rhythmicA = song(200.0, makeProfile(200.0, {{10, 150}}, {{0, 200}}), 0.0, 0.8);
+    const TrackAnalysis rhythmicB = song(200.0, makeProfile(200.0, {{40, 190}}, {{0, 200}}), 0.0, 0.8);
+    const TransitionPlan both = planTransition(rhythmicA, rhythmicB, o);
+    if (both.crossfadeSeconds >= 2.5) EXPECT_TRUE(both.bassHandover);
+    const TrackAnalysis calmA = song(200.0, makeProfile(200.0, {}, {}), 0.0, 0.2), calmB = song(200.0, makeProfile(200.0, {}, {}), 0.0, 0.2);
+    EXPECT_FALSE(planTransition(calmA, calmB, o).bassHandover);
+    o.bassHandover = false;
+    EXPECT_FALSE(planTransition(rhythmicA, rhythmicB, o).bassHandover);
+}
+
 // ---------------------------------------------------------------------------------------------- the planner
 
 TEST(IntelligentPlannerTest, OffLeavesTheOlderPlannerInCharge) {

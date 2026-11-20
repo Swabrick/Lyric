@@ -2,7 +2,13 @@
 
 #include "Lyric/video/MpvPlayer.hpp"
 
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QUrl>
 
 #include <algorithm>
 #include <cmath>
@@ -90,6 +96,8 @@ bool VideoController::setStateStore(const QString& dbPath) {
     if (active()) {
         return false;
     }
+    metaFile_ = QFileInfo(dbPath).absoluteDir().filePath(QStringLiteral("video_meta.json"));
+    loadMeta();
     auto store = std::make_unique<lyric::video::PlaybackStateStore>();
     if (!store->open(utf8(dbPath))) {
         return false;
@@ -159,8 +167,18 @@ void VideoController::openList(const QString& contextKey, const QStringList& pat
 void VideoController::startFile(const QString& path) {
     currentPath_ = path;
     title_ = baseName(path);
+    thumb_.clear();
     subtitle_ = subtitleProvider_ ? subtitleProvider_(path) : QString();
-    if (subtitle_.isEmpty()) {
+    if (const auto it = meta_.constFind(path); it != meta_.constEnd() && !it->title.isEmpty()) {
+        // What the feed told us about an online video (its address says nothing: ".../watch").
+        title_ = it->title;
+        subtitle_ = it->channel;
+        thumb_ = it->thumb;
+    } else if (path.startsWith(QLatin1String("http"))) {
+        title_ = tr("Online video");
+    }
+    queue_.markPlayed(utf8(path));
+    if (subtitle_.isEmpty() && !path.startsWith(QLatin1String("http"))) {
         // Music videos are usually named "Artist - Title".
         const int dash = title_.indexOf(QLatin1String(" - "));
         if (dash > 0 && dash + 3 < title_.size()) {
@@ -176,6 +194,7 @@ void VideoController::startFile(const QString& path) {
     position_ = 0.0;
     duration_ = 0.0;
     tickCount_ = 0;
+    refreshSuggestions();
 
     const quint64 serial = ++openSerial_;
     if (!backendReady_) {
@@ -229,6 +248,7 @@ void VideoController::close() {
     feeder_->clearContext();
     history_.clear();
     currentPath_.clear();
+    thumb_.clear();
     title_.clear();
     subtitle_.clear();
     badges_.clear();
@@ -284,25 +304,45 @@ bool VideoController::hasNext() const {
     if (!active()) {
         return false;
     }
-    return feeder_->remainingInOrder() > 0 || (feeder_->shuffle() && feeder_->hasContext()) ||
-           feeder_->repeat() != lyric::core::RepeatMode::Off || (nextProvider_ && !nextProvider_(currentPath_).isEmpty());
+    return !queue_.empty() || feeder_->remainingInOrder() > 0 || (feeder_->shuffle() && feeder_->hasContext()) ||
+           feeder_->repeat() != lyric::core::RepeatMode::Off || (nextProvider_ && !nextProvider_(currentPath_).isEmpty()) ||
+           (autoplay_ && !suggestionEntries_.empty());
 }
 
 void VideoController::next() {
     if (!active()) {
         return;
     }
-    const auto more = feeder_->take(1, utf8(currentPath_));
-    QString target = more.empty() ? QString() : fromUtf8(more[0]);
-    if (target.isEmpty() && nextProvider_) {
-        target = nextProvider_(currentPath_);
-    }
+    const QString target = pickNext(currentPath_);
     if (target.isEmpty()) {
         emit message(tr("This is the last video"));
         return;
     }
     history_.push_back(currentPath_);
     startFile(target);
+}
+
+// What plays after `finishedPath`: first what the person queued, then the open playlist (or the next episode), then
+// - if autoplay is on - a suggestion from the feed.
+QString VideoController::pickNext(const QString& finishedPath) {
+    if (const auto queued = queue_.takeNext()) {
+        emit queueChanged();
+        return fromUtf8(queued->key);
+    }
+    const auto more = feeder_->take(1, utf8(finishedPath));
+    QString target = more.empty() ? QString() : fromUtf8(more[0]);
+    if (target.isEmpty() && nextProvider_) {
+        target = nextProvider_(finishedPath);
+    }
+    if (target.isEmpty() && autoplay_) {
+        refreshSuggestions();
+        if (!suggestionEntries_.empty()) {
+            const lyric::core::VideoQueueEntry& s = suggestionEntries_.front();
+            target = fromUtf8(s.key);
+            rememberMeta(target, VideoMeta{fromUtf8(s.title), fromUtf8(s.subtitle), fromUtf8(s.thumb), s.durationSeconds});
+        }
+    }
+    return target;
 }
 
 void VideoController::previous() {
@@ -479,14 +519,12 @@ void VideoController::tick() {
 
     if (finished) {
         const QString finishedPath = currentPath_;
-        const auto more = feeder_->take(1, utf8(finishedPath));
-        QString target = more.empty() ? QString() : fromUtf8(more[0]);
-        if (target.isEmpty() && nextProvider_) {
-            target = nextProvider_(finishedPath);
-        }
+        const QString target = pickNext(finishedPath);
         if (!target.isEmpty()) {
             history_.push_back(finishedPath);
+            lastStartAutomatic_ = true;   // the screens do not pull the window to the video page for this one
             startFile(target);
+            lastStartAutomatic_ = false;
         } else {
             currentPath_.clear();
             position_ = 0.0;
@@ -555,19 +593,233 @@ QVariantMap VideoController::resumeInfo(const QString& path) const {
     return map;
 }
 
+// ------------------------------------------------------------------------------------------------ Up next
+
+namespace {
+
+QString durationText(double seconds) {
+    if (seconds <= 0.0) return {};
+    const long total = std::lround(seconds);
+    const long h = total / 3600, m = (total / 60) % 60, s = total % 60;
+    return h > 0 ? QStringLiteral("%1:%2:%3").arg(h).arg(m, 2, 10, QLatin1Char('0')).arg(s, 2, 10, QLatin1Char('0'))
+                 : QStringLiteral("%1:%2").arg(m).arg(s, 2, 10, QLatin1Char('0'));
+}
+
+double parseDurationText(const QString& text) {
+    double total = 0.0;
+    for (const QString& part : text.split(QLatin1Char(':'))) {
+        bool ok = false;
+        const int v = part.trimmed().toInt(&ok);
+        if (!ok) return 0.0;
+        total = total * 60.0 + v;
+    }
+    return total;
+}
+
+}  // namespace
+
+QVariantMap VideoController::mapFromEntry(const lyric::core::VideoQueueEntry& e) {
+    QVariantMap m;
+    m[QStringLiteral("key")] = fromUtf8(e.key);
+    m[QStringLiteral("title")] = fromUtf8(e.title);
+    m[QStringLiteral("subtitle")] = fromUtf8(e.subtitle);
+    m[QStringLiteral("thumb")] = fromUtf8(e.thumb);
+    m[QStringLiteral("duration")] = durationText(e.durationSeconds);
+    return m;
+}
+
+lyric::core::VideoQueueEntry VideoController::entryFromItem(const QVariantMap& item) {
+    lyric::core::VideoQueueEntry e;
+    const QString id = item.value(QStringLiteral("videoId")).toString();
+    const QString path = item.value(QStringLiteral("path")).toString();
+    const QString key = !id.isEmpty() ? QStringLiteral("https://www.youtube.com/watch?v=") + id : path;
+    e.key = utf8(key);
+    e.title = utf8(item.value(QStringLiteral("title")).toString());
+    e.subtitle = utf8(item.value(QStringLiteral("subtitle")).toString());
+    e.thumb = utf8(item.value(QStringLiteral("thumb")).toString());
+    const QVariant d = item.value(QStringLiteral("duration"));
+    e.durationSeconds = d.typeId() == QMetaType::QString ? parseDurationText(d.toString()) : d.toDouble();
+    if (e.title.empty() && !key.isEmpty()) {
+        e.title = utf8(baseName(key));
+    }
+    if (!key.isEmpty()) {
+        rememberMeta(key, VideoMeta{fromUtf8(e.title), fromUtf8(e.subtitle), fromUtf8(e.thumb), e.durationSeconds});
+    }
+    return e;
+}
+
+QVariantList VideoController::queue() const {
+    QVariantList list;
+    int index = 0;
+    for (const auto& e : queue_.entries()) {
+        QVariantMap m = mapFromEntry(e);
+        m[QStringLiteral("index")] = index++;
+        list << m;
+    }
+    return list;
+}
+
+void VideoController::setAutoplay(bool on) {
+    if (on == autoplay_) return;
+    autoplay_ = on;
+    emit queueChanged();
+}
+
+void VideoController::playItem(const QVariantMap& item) {
+    const auto e = entryFromItem(item);
+    if (e.key.empty()) return;
+    open(fromUtf8(e.key));
+}
+
+void VideoController::queueItem(const QVariantMap& item) {
+    const auto e = entryFromItem(item);
+    if (queue_.addToEnd(e)) {
+        refreshSuggestions();
+        emit queueChanged();
+        emit message(tr("Added to Up next"));
+    } else if (!e.key.empty()) {
+        emit message(tr("Already in Up next"));
+    }
+}
+
+void VideoController::queueItemNext(const QVariantMap& item) {
+    const auto e = entryFromItem(item);
+    if (e.key.empty()) return;
+    queue_.addNext(e);
+    refreshSuggestions();
+    emit queueChanged();
+    emit message(tr("Playing next"));
+}
+
+void VideoController::removeFromQueue(int index) {
+    if (index >= 0 && queue_.remove(static_cast<std::size_t>(index))) {
+        refreshSuggestions();
+        emit queueChanged();
+    }
+}
+
+void VideoController::moveInQueue(int from, int to) {
+    if (from >= 0 && to >= 0 && queue_.move(static_cast<std::size_t>(from), static_cast<std::size_t>(to))) {
+        emit queueChanged();
+    }
+}
+
+void VideoController::clearQueue() {
+    if (queue_.empty()) return;
+    queue_.clear();
+    refreshSuggestions();
+    emit queueChanged();
+}
+
+void VideoController::playFromQueue(int index) {
+    if (index < 0) return;
+    const auto e = queue_.takeAt(static_cast<std::size_t>(index));
+    if (!e) return;
+    emit queueChanged();
+    if (active()) history_.push_back(currentPath_);
+    startFile(fromUtf8(e->key));
+}
+
+void VideoController::playSuggestion(int index) {
+    if (index < 0 || static_cast<std::size_t>(index) >= suggestionEntries_.size()) return;
+    const auto e = suggestionEntries_[static_cast<std::size_t>(index)];
+    rememberMeta(fromUtf8(e.key), VideoMeta{fromUtf8(e.title), fromUtf8(e.subtitle), fromUtf8(e.thumb), e.durationSeconds});
+    if (active()) history_.push_back(currentPath_);
+    startFile(fromUtf8(e.key));
+}
+
+void VideoController::queueSuggestion(int index) {
+    if (index < 0 || static_cast<std::size_t>(index) >= suggestionEntries_.size()) return;
+    const auto e = suggestionEntries_[static_cast<std::size_t>(index)];
+    rememberMeta(fromUtf8(e.key), VideoMeta{fromUtf8(e.title), fromUtf8(e.subtitle), fromUtf8(e.thumb), e.durationSeconds});
+    if (queue_.addToEnd(e)) {
+        refreshSuggestions();
+        emit queueChanged();
+    }
+}
+
+void VideoController::refreshSuggestions() {
+    std::vector<lyric::core::VideoQueueEntry> candidates;
+    if (suggestionsProvider_) {
+        for (const QVariant& v : suggestionsProvider_()) {
+            const QVariantMap item = v.toMap();
+            const QString id = item.value(QStringLiteral("videoId")).toString();
+            if (id.isEmpty()) continue;
+            lyric::core::VideoQueueEntry e;
+            e.key = utf8(QStringLiteral("https://www.youtube.com/watch?v=") + id);
+            e.title = utf8(item.value(QStringLiteral("title")).toString());
+            e.subtitle = utf8(item.value(QStringLiteral("subtitle")).toString());
+            e.thumb = utf8(item.value(QStringLiteral("thumb")).toString());
+            e.durationSeconds = parseDurationText(item.value(QStringLiteral("duration")).toString());
+            candidates.push_back(std::move(e));
+        }
+    }
+    suggestionEntries_ = queue_.suggestions(candidates, utf8(currentPath_), 12);
+    QVariantList list;
+    for (const auto& e : suggestionEntries_) list << mapFromEntry(e);
+    if (list != suggestions_) {
+        suggestions_ = list;
+        emit queueChanged();
+    }
+}
+
+void VideoController::rememberMeta(const QString& key, const VideoMeta& meta) {
+    if (key.isEmpty() || (meta.title.isEmpty() && meta.thumb.isEmpty())) return;
+    const auto it = meta_.constFind(key);
+    if (it != meta_.constEnd() && it->title == meta.title && it->channel == meta.channel && it->thumb == meta.thumb) return;
+    meta_.insert(key, meta);
+    // Keep the saved details of the most recent 300 videos only (a hash has no order: drop arbitrary extras).
+    while (meta_.size() > 300) {
+        meta_.erase(meta_.begin());
+    }
+    saveMeta();
+}
+
+void VideoController::loadMeta() {
+    meta_.clear();
+    QFile f(metaFile_);
+    if (metaFile_.isEmpty() || !f.open(QIODevice::ReadOnly)) return;
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    for (auto it = root.begin(); it != root.end(); ++it) {
+        const QJsonObject o = it.value().toObject();
+        meta_.insert(it.key(), VideoMeta{o.value(QStringLiteral("title")).toString(), o.value(QStringLiteral("channel")).toString(),
+                                         o.value(QStringLiteral("thumb")).toString(), o.value(QStringLiteral("duration")).toDouble()});
+    }
+}
+
+void VideoController::saveMeta() const {
+    if (metaFile_.isEmpty()) return;
+    QJsonObject root;
+    for (auto it = meta_.constBegin(); it != meta_.constEnd(); ++it) {
+        QJsonObject o;
+        o.insert(QStringLiteral("title"), it->title);
+        o.insert(QStringLiteral("channel"), it->channel);
+        o.insert(QStringLiteral("thumb"), it->thumb);
+        o.insert(QStringLiteral("duration"), it->durationSeconds);
+        root.insert(it.key(), o);
+    }
+    QFile f(metaFile_);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    }
+}
+
 void VideoController::refreshContinueWatching() {
     QVariantList list;
     if (store_) {
         const lyric::video::VideoSession::Options options;
         for (const auto& state : store_->recent(24)) {
             const QString path = fromUtf8(state.path);
-            if (!lyric::video::VideoSession::resumePointFor(state, options) || !QFileInfo::exists(path)) {
+            const auto saved = meta_.constFind(path);
+            const bool online = path.startsWith(QLatin1String("http")) && saved != meta_.constEnd();
+            if (!lyric::video::VideoSession::resumePointFor(state, options) || !(online || QFileInfo::exists(path))) {
                 continue;
             }
             QVariantMap row;
             row[QStringLiteral("path")] = path;
-            row[QStringLiteral("title")] = baseName(path);
-            row[QStringLiteral("subtitle")] = subtitleProvider_ ? subtitleProvider_(path) : QString();
+            row[QStringLiteral("title")] = online ? saved->title : baseName(path);
+            row[QStringLiteral("subtitle")] = online ? saved->channel : (subtitleProvider_ ? subtitleProvider_(path) : QString());
+            row[QStringLiteral("thumb")] = online ? saved->thumb : QString();
             row[QStringLiteral("position")] = state.positionSeconds;
             row[QStringLiteral("duration")] = state.durationSeconds;
             row[QStringLiteral("fraction")] = state.durationSeconds > 0.0 ? std::clamp(state.positionSeconds / state.durationSeconds, 0.0, 1.0) : 0.0;

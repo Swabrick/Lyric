@@ -10,6 +10,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 using namespace lyric::core;
 namespace fs = std::filesystem;
@@ -32,6 +33,11 @@ TrackAnalysis sample() {
     a.closingKey = KeyEstimate{MusicalKey{0, false}, 0.3};
     a.activity = 4.2;
     a.energy = 0.66;
+    a.downbeatPhase = 2;
+    a.downbeatConfidence = 0.45;
+    a.barsPerPhrase = 8;
+    a.phraseConfidence = 0.8;
+    a.phraseStarts = {0.0, 16.0, 32.5, 48.25};
     auto p = std::make_shared<ActivityProfile>();
     const std::size_t n = 1000;
     for (std::size_t i = 0; i < n; ++i) {
@@ -66,6 +72,11 @@ TEST(AnalysisSerializationTest, EverythingSurvivesARoundTrip) {
     EXPECT_EQ(b->closingKey->key, a.closingKey->key);
     EXPECT_NEAR(b->openingKey->confidence, 0.6, 1e-4);
     EXPECT_NEAR(b->energy, a.energy, 1e-5);
+    EXPECT_EQ(b->downbeatPhase, 2);
+    EXPECT_EQ(b->barsPerPhrase, 8);
+    EXPECT_NEAR(b->phraseConfidence, 0.8, 1e-4);
+    ASSERT_EQ(b->phraseStarts.size(), 4u);
+    EXPECT_NEAR(b->phraseStarts[2], 32.5, 0.01);
     ASSERT_TRUE(b->musical);
     EXPECT_EQ(b->musical->vocal.size(), a.musical->vocal.size());
     // The timelines are kept at 4 bits: close, not exact, and the same phrases come back.
@@ -86,7 +97,7 @@ TEST(AnalysisSerializationTest, MissingPiecesStayMissing) {
 TEST(AnalysisSerializationTest, GarbageIsRefused) {
     EXPECT_FALSE(parseAnalysis("").has_value());
     EXPECT_FALSE(parseAnalysis("1;2;3").has_value());
-    EXPECT_FALSE(parseAnalysis("0;-;0;0;-;0;0;0;-;-;-;-;0;0;-").has_value());   // no duration
+    EXPECT_FALSE(parseAnalysis("0;-;0;0;-;0;0;0;-;-;-;-;0;0;-;-").has_value());   // no duration
     std::string bad = serializeAnalysis(sample());
     bad.replace(bad.rfind(':'), 1, "!");
     EXPECT_FALSE(parseAnalysis(bad).has_value());
@@ -135,11 +146,38 @@ TEST(TrackAnalysisStoreTest, ASecondRunReusesTheStoredAnalysisWithoutDecoding) {
     fs::remove(store);
 }
 
+TEST(TrackAnalysisStoreTest, AMovedOrCopiedFileIsRecognisedByItsContent) {
+    const fs::path wav = fs::temp_directory_path() / "lyric_store_orig.wav";
+    const fs::path copy = fs::temp_directory_path() / "lyric_store_copy.wav";
+    lyric::testing::writeFile(wav, lyric::testing::makeWavBytes(lyric::testing::makeVoice(22050, 8.0), 22050, 2));
+    fs::copy_file(wav, copy, fs::copy_options::overwrite_existing);
+    const std::string store = (fs::temp_directory_path() / "lyric_analysis_store_fp.txt").string();
+    fs::remove(store);
+    {
+        TrackAnalysisCache cache;
+        cache.setStoreFile(store);
+        cache.request(wav.string());
+        ASSERT_EQ(cache.waitFor(wav.string(), std::chrono::seconds(60)), TrackAnalysisCache::State::Ready);
+    }
+    {
+        // A different path and a different modification time, the same audio: no decoding.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        fs::last_write_time(copy, fs::file_time_type::clock::now());
+        TrackAnalysisCache cache;
+        cache.setStoreFile(store);
+        cache.request(copy.string());
+        EXPECT_EQ(cache.state(copy.string()), TrackAnalysisCache::State::Ready);
+    }
+    fs::remove(wav);
+    fs::remove(copy);
+    fs::remove(store);
+}
+
 TEST(TrackAnalysisStoreTest, AGarbledOrOldStoreIsIgnored) {
     const std::string store = (fs::temp_directory_path() / "lyric_analysis_store_garbled.txt").string();
     {
         std::ofstream out(store);
-        out << "nonsense\nA1|1|2|3;4|old version\nA3|x\nA3|1|2|short|path\n";
+        out << "nonsense\nA1|1|2|3;4|old version\nA5|x\nA5|1|2|fp|short|path\nA4|1|2|fp|old|path\n";
     }
     TrackAnalysisCache cache;
     cache.setStoreFile(store);

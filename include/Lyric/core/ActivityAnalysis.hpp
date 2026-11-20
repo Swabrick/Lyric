@@ -67,6 +67,13 @@ struct ActivityProfile {
     double vocalEndFrom(double at) const;
 };
 
+/// Short-window features kept while the song is analysed, for finding the bar and phrase structure afterwards.
+struct HopFeatures {
+    double hopSeconds = 0.0;
+    std::vector<float> lowOnset;   ///< per hop: the biggest sudden rise of low-band (kick / bass) energy, in dB (0..24)
+    std::vector<float> energyDb;   ///< per hop: the mean level of the window, in dB
+};
+
 /// Feeds on decoded audio (any rate, 1 or more channels) and builds the profile of the whole song.
 class ActivityExtractor {
 public:
@@ -78,6 +85,8 @@ public:
 
     void process(const float* interleaved, std::size_t frameCount);
     ActivityProfile finish();
+    /// The per-hop features gathered so far (complete once all the audio has been processed).
+    const HopFeatures& hopFeatures() const;
 
 private:
     struct Impl;

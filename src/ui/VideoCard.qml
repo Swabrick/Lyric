@@ -11,6 +11,8 @@ Item {
     property string meta: ""
     property string duration: ""
     property string avatar: ""
+    property real progress: 0          // 0..1: how much has been watched (a thin bar along the picture's foot)
+    property bool showAvatar: true     // the channel's round picture beside the title
     signal clicked()
     signal hinted()
     signal menuRequested(real x, real y)
@@ -33,6 +35,16 @@ Item {
         round: 6
         icon: "play"
         source: App.remote(root.thumb)
+    }
+
+    Rectangle {
+        visible: root.progress > 0.005
+        anchors.left: art.left
+        anchors.right: art.right
+        anchors.bottom: art.bottom
+        height: 4
+        color: Qt.rgba(1, 1, 1, 0.25)
+        Rectangle { width: parent.width * Math.min(1, root.progress); height: parent.height; color: Theme.accent }
     }
 
     Rectangle {
@@ -63,7 +75,8 @@ Item {
 
         Item {
             id: avatarSlot
-            width: 36
+            visible: root.showAvatar
+            width: root.showAvatar ? 36 : 0
             height: 36
             Cover {
                 anchors.fill: parent
@@ -90,7 +103,7 @@ Item {
 
         Column {
             anchors.left: avatarSlot.right
-            anchors.leftMargin: 12
+            anchors.leftMargin: root.showAvatar ? 12 : 0
             anchors.right: parent.right
             anchors.rightMargin: 22
             spacing: 3

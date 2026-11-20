@@ -104,6 +104,9 @@ public:
     ~YouTubeController() override;
 
     QVariantList forYou() const { return forYou_; }
+    /// Every video of the feed once, in feed order (YouTube's own shelves first): what the For you screen lists and
+    /// what the video player suggests to watch next.
+    Q_INVOKABLE QVariantList videoCandidates() const;
     QVariantList musicShelves() const { return musicShelves_; }
     QVariantList youtubeShelves() const { return youtubeShelves_; }
     bool loading() const { return pending_ > 0 || discoverPending_ > 0; }

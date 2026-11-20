@@ -5,9 +5,13 @@ add_executable(lyric_tests
     core/RingBufferTest.cpp
     core/RingBufferBulkTest.cpp
     core/RecentListTest.cpp
+    core/VideoQueueTest.cpp
     core/CrossfadeIntelligenceTest.cpp
     core/AnalysisStoreTest.cpp
+    core/AnalysisPoolTest.cpp
+    core/PhraseAnalysisTest.cpp
     core/AudioEngineIntelligentTransitionTest.cpp
+    core/AudioEngineTransitionSmoothnessTest.cpp
     core/SoundDspTest.cpp
     core/LoudnessAnalysisTest.cpp
     core/AudioDeviceTest.cpp

@@ -74,6 +74,9 @@ set(LYRIC_UI_QML
     SoundBassSection.qml
     SoundDiagnosticsSection.qml
     SoundPanel.qml
+    VideoQueuePanel.qml
+    VideoShelf.qml
+    ForYouView.qml
     SettingsSection.qml
     SettingsRow.qml
     ProfileDialog.qml

@@ -806,6 +806,9 @@ void AudioEngine::playQueue() {
         TrackSlot* rawSlot = slot.get();
 
         rawSlot->thread = std::thread([this, rawSlot, path, startSeconds]() {
+            if (const int delay = slotOpenDelayMs_.load(std::memory_order_relaxed); delay > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(delay));  // (tests: a slow disk or network)
+            }
             auto onSamples = [this, rawSlot](const float* samples, int sampleCount) {
                 const std::size_t total = static_cast<std::size_t>(sampleCount) * static_cast<std::size_t>(rawSlot->info.channelCount);
                 std::size_t done = 0;
@@ -831,6 +834,31 @@ void AudioEngine::playQueue() {
         });
 
         return slot;
+    };
+
+    // A song opened ahead of its turn is cancelled and joined however the loop is left (seek, skip, stop).
+    struct SlotGuard {
+        std::unique_ptr<TrackSlot> slot;
+        ~SlotGuard() { release(); }
+        void release() {
+            if (slot) {
+                slot->cancelled = true;
+                if (slot->thread.joinable()) {
+                    slot->thread.join();
+                }
+                slot.reset();
+            }
+        }
+    };
+    // Has the decoder opened the song and decoded enough (a quarter second) to start playing it without a wait?
+    auto slotReady = [this](const TrackSlot& s) {
+        if (s.failed.load() || s.finished.load()) {
+            return true;  // nothing more is coming: waiting would not help (the normal failure path takes over)
+        }
+        if (s.info.sampleRate <= 0) {
+            return false;
+        }
+        return s.buffer.size() >= static_cast<std::size_t>(0.25 * sampleRate_) * static_cast<std::size_t>(channelCount_);
     };
 
     // Background analysis of upcoming tracks (only used in Smart mode). Either
@@ -1239,6 +1267,9 @@ void AudioEngine::playQueue() {
         bool nextAlbumUsed = false;
         const double gainSlew = 1.0 - std::exp(-1.0 / (0.35 * sampleRate));  // ~1 s to settle
         bool triggered = false;
+        SlotGuard prefetch;              // the next song, opened ahead of time
+        std::string prefetchedPath;
+        double prefetchedStart = 0.0;
         bool fadeCompleted = false;
         long framesPlayed = 0;
         long fadeFrames = 0;
@@ -1257,12 +1288,37 @@ void AudioEngine::playQueue() {
         bool plannedEntryFromSkip = false;  // the entry point is after a skipped stretch (not just a first beat)
         EnvelopeSpec plannedEnvelope = EnvelopeSpec::equalPower();
         bool plannedCorrelationAware = false;
+        bool plannedBassHandover = false;
         TransitionReport plannedReport;
         // With transition intelligence on (Smart mode), a boundary that could not be planned gets a SHORT plain fade
         // instead of the long generic overlap: without knowing the music, a long overlap is the riskiest thing to do.
         const bool intelligent = smart && settings.options.intelligence != TransitionIntelligence::Off;
         const auto fallbackFade = [&]() {
             return intelligent ? std::min(simpleFadeFrames, std::lround(settings.options.fallbackSeconds * sampleRate)) : simpleFadeFrames;
+        };
+        // Where in the next song it is entered: its first beat when the plan says so, and in any case after a
+        // skipped stretch at its start. A far entry point is reached by seeking the decoder, so the fade-out is not
+        // left waiting while a long intro is read and thrown away. (Used both to open the song ahead of time and
+        // when the change happens: the two must agree.)
+        struct EntryChoice {
+            long frames = 0;
+            bool fromSkip = false;
+            bool seek = false;
+        };
+        const auto computeEntry = [&](const std::string& nextSongPath, bool usePlanned) {
+            EntryChoice e;
+            e.frames = usePlanned ? plannedSkipFrames : 0;
+            e.fromSkip = usePlanned && plannedEntryFromSkip;
+            if (!usePlanned && settings.skip) {
+                const auto entryRegions = normalizeSkipRegions(settings.skip->get(nextSongPath), 0.0);
+                if (!entryRegions.empty()) {
+                    const double entry = effectiveEdges(entryRegions, 0.0).startSeconds;
+                    e.frames = std::lround(fitIncomingStart(entryRegions, entry, settings.crossfadeSeconds + 0.5) * sampleRate);
+                    e.fromSkip = e.frames > 0;
+                }
+            }
+            e.seek = e.fromSkip && e.frames >= std::lround(kSeekEntrySeconds * sampleRate);
+            return e;
         };
 
         std::vector<float> outgoingFrame(static_cast<std::size_t>(channelCount_));
@@ -1372,6 +1428,7 @@ void AudioEngine::playQueue() {
             plannedIncomingRate = plan.incomingRate;
             plannedEnvelope = plan.envelope;
             plannedCorrelationAware = plan.correlationAware;
+            plannedBassHandover = plan.bassHandover;
             plannedReport = TransitionReport{};
             plannedReport.valid = true;
             plannedReport.planned = plan.style != TransitionStyle::Legacy;
@@ -1382,6 +1439,7 @@ void AudioEngine::playQueue() {
             plannedReport.vocalSafe = plan.vocalSafe;
             plannedReport.beatLocked = plan.beatLocked;
             plannedReport.correlationAware = plan.correlationAware;
+            plannedReport.bassHandover = plan.bassHandover;
             log("Plan: " + plan.summary + " Fade " + describeSeconds(plan.crossfadeSeconds) + " from " +
                 describeSeconds(plan.crossfadeStartSeconds) + ", entering next track at " +
                 describeSeconds(plan.incomingStartSeconds) + ".");
@@ -1532,6 +1590,23 @@ void AudioEngine::playQueue() {
                                                                   totalFrames - std::lround(10.0 * sampleRate))
                                                               : (upcomingIsStream && next != nullptr);
             }
+            if ((framesPlayed & 1023) == 512 && !prefetch.slot && !triggered && totalFrames > 0) {
+                const double lead = prefetchSeconds_.load(std::memory_order_relaxed);
+                const double remaining = static_cast<double>(totalFrames - (timelineOffsetFrames + framesPlayed)) / sampleRate;
+                const double window = upcomingIsStream ? std::max(lead, 25.0) : lead;
+                // The plan (which decides the entry point) is final, or the end is too near to wait for it.
+                const bool planFinal = !smart || planned || planGivenUp || remaining < 4.0;
+                if (lead > 0.0 && remaining <= window && planFinal) {
+                    if (const auto upcoming = peekNextPath()) {
+                        const bool usePlanned = planned && plannedPath == *upcoming;
+                        const EntryChoice entry = computeEntry(*upcoming, usePlanned);
+                        prefetchedStart = entry.seek ? static_cast<double>(entry.frames) / sampleRate : 0.0;
+                        prefetchedPath = *upcoming;
+                        prefetch.slot = startSlot(*upcoming, prefetchedStart);
+                        log("Opening the next song ahead of time: " + *upcoming);
+                    }
+                }
+            }
             if (currentGainApplied != currentGain) {
                 currentGainApplied += (currentGain - currentGainApplied) * gainSlew;
                 if (std::abs(currentGain - currentGainApplied) < 1e-5) {
@@ -1556,7 +1631,11 @@ void AudioEngine::playQueue() {
 
                 // Gapless off and no crossfade: let the song play out, and leave a pause before the next one.
                 const bool leaveGap = !gapless_.load(std::memory_order_relaxed) && simpleFadeFrames <= 0 && !planned;
-                if (timelinePosition >= triggerFrame && !leaveGap) {
+                // The next song, opened ahead of time, may not be ready yet (a slow disk or network): keep playing this
+                // one a little longer rather than stall the speakers waiting for it.
+                const bool holdForNext = prefetch.slot && !slotReady(*prefetch.slot) && totalFrames > 0 &&
+                                         totalFrames - timelinePosition > std::lround(0.15 * sampleRate);
+                if (timelinePosition >= triggerFrame && !leaveGap && !holdForNext) {
                     triggered = true;
 
                     if (const auto nextPath = popNextPath()) {
@@ -1565,19 +1644,17 @@ void AudioEngine::playQueue() {
                         // Where in the next song it is entered: its first beat when the plan says so, and in any
                         // case after a skipped stretch at its start. A far entry point is reached by seeking the
                         // decoder, so the fade-out is not left waiting while a long intro is read and thrown away.
-                        long entryFrames = usePlan ? plannedSkipFrames : 0;
-                        bool entryFromSkip = usePlan && plannedEntryFromSkip;
-                        if (!usePlan && settings.skip) {
-                            const auto entryRegions = normalizeSkipRegions(settings.skip->get(*nextPath), 0.0);
-                            if (!entryRegions.empty()) {
-                                const double entry = effectiveEdges(entryRegions, 0.0).startSeconds;
-                                entryFrames = std::lround(
-                                    fitIncomingStart(entryRegions, entry, settings.crossfadeSeconds + 0.5) * sampleRate);
-                                entryFromSkip = entryFrames > 0;
-                            }
+                        const EntryChoice entry = computeEntry(*nextPath, usePlan);
+                        const long entryFrames = entry.frames;
+                        const bool seekToEntry = entry.seek;
+                        const double startAt = seekToEntry ? static_cast<double>(entryFrames) / sampleRate : 0.0;
+                        if (prefetch.slot && prefetchedPath == *nextPath && std::abs(prefetchedStart - startAt) < 1e-6 &&
+                            !prefetch.slot->failed) {
+                            next = std::move(prefetch.slot);  // already open and decoding: no wait now
+                        } else {
+                            prefetch.release();               // opened for another song / another entry point
+                            next = startSlot(*nextPath, startAt);
                         }
-                        const bool seekToEntry = entryFromSkip && entryFrames >= std::lround(kSeekEntrySeconds * sampleRate);
-                        next = startSlot(*nextPath, seekToEntry ? static_cast<double>(entryFrames) / sampleRate : 0.0);
                         nextGain = 1.0;
                         nextGainApplied = 1.0;
                         nextLoud.reset();
@@ -1607,9 +1684,13 @@ void AudioEngine::playQueue() {
                         }
 
                         fadeFrames = std::max(1L, usePlan ? plannedFadeFrames : fallbackFade());
+                        if (totalFrames > 0) {
+                            // (A change that had to wait for the next song fades in what is left of this one.)
+                            fadeFrames = std::min(fadeFrames, std::max(1L, totalFrames - timelinePosition));
+                        }
                         skipFrames = entryFrames;
                         if (usePlan && intelligent) {
-                            crossfader_.start(static_cast<int>(fadeFrames), plannedEnvelope, plannedCorrelationAware, sampleRate);
+                            crossfader_.start(static_cast<int>(fadeFrames), plannedEnvelope, plannedCorrelationAware, sampleRate, plannedBassHandover);
                         } else if (intelligent) {
                             crossfader_.start(static_cast<int>(fadeFrames), EnvelopeSpec::smooth(), false, sampleRate);
                         } else {
@@ -1775,7 +1856,12 @@ void AudioEngine::playQueue() {
                 }
             }
             glideReader.stop();
-            current = nextPath ? startSlot(*nextPath) : nullptr;
+            if (nextPath && prefetch.slot && prefetchedPath == *nextPath && prefetchedStart == 0.0 && !prefetch.slot->failed) {
+                current = std::move(prefetch.slot);  // opened ahead of time: playing it needs no wait
+            } else {
+                prefetch.release();
+                current = nextPath ? startSlot(*nextPath) : nullptr;
+            }
             timelineOffsetFrames = 0;
             analysisResolved = false;
         }

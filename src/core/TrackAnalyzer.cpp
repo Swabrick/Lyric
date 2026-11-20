@@ -145,6 +145,17 @@ TrackAnalysis TrackAnalyzer::finish() {
     // --- Energy: loudness + tempo + how busy the opening is ---
     result.activity = meanOnsetStrength(s.head, s.analysisRate);
     result.energy = computeEnergy(result.loudnessLufs, result.bpm, result.bpmConfidence, result.activity);
+
+    // Bars and phrases, when there is a steady beat to hang them on.
+    if (result.bpm > 0.0 && result.bpmConfidence >= 0.3 && result.beatPeriodSeconds > 0.0 && result.openingBeatSeconds) {
+        const PhraseStructure ps = analyzePhrases(s.activity.hopFeatures(), result.musical.get(), *result.openingBeatSeconds,
+                                                  result.beatPeriodSeconds, result.durationSeconds);
+        result.downbeatPhase = ps.downbeatPhase;
+        result.downbeatConfidence = ps.downbeatConfidence;
+        result.barsPerPhrase = ps.barsPerPhrase;
+        result.phraseConfidence = ps.phraseConfidence;
+        result.phraseStarts = ps.phraseStarts;
+    }
     return result;
 }
 

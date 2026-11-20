@@ -1,5 +1,6 @@
 #include "Lyric/core/TrackLoudness.hpp"
 
+#include "Lyric/core/AnalysisPool.hpp"
 #include "Lyric/core/AudioDecoder.hpp"
 #include "Lyric/core/LoudnessMeter.hpp"
 #include "Lyric/core/TruePeak.hpp"
@@ -120,9 +121,11 @@ struct LoudnessCache::Impl {
     std::string storeFile;
     std::map<std::string, Stored> stored;
     std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
-    // Declared LAST so it is destroyed FIRST: each std::async future blocks until its worker has finished, and the
-    // workers still use the members above.
     std::map<std::string, std::shared_future<Result>> entries;
+
+    // Measuring runs on a couple of worker threads (see AnalysisPool). Declared LAST so it is destroyed FIRST: that
+    // waits for the running measurements, which still use the members above.
+    AnalysisPool pool;
 
     ~Impl() { cancel->store(true); }
 
@@ -202,13 +205,18 @@ void LoudnessCache::request(const std::string& path) {
     }
     Impl* impl = impl_.get();
     std::shared_ptr<std::atomic<bool>> cancel = impl_->cancel;
-    impl_->entries.emplace(path, std::async(std::launch::async, [impl, path, id, cancel]() -> Impl::Result {
-                                     auto info = analyzeFileLoudness(path, [cancel]() { return !cancel->load(); });
-                                     if (info) {
-                                         impl->remember(path, id, *info);
-                                     }
-                                     return info;
-                                 }).share());
+    auto promise = std::make_shared<std::promise<Impl::Result>>();
+    impl_->entries.emplace(path, promise->get_future().share());
+    impl_->pool.submit([impl, path, id, cancel, promise]() {
+        Impl::Result info;
+        if (!cancel->load()) {
+            info = analyzeFileLoudness(path, [cancel]() { return !cancel->load(); });
+        }
+        if (info) {
+            impl->remember(path, id, *info);
+        }
+        promise->set_value(std::move(info));
+    });
 }
 
 LoudnessCache::State LoudnessCache::state(const std::string& path) const {

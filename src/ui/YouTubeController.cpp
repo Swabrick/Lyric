@@ -2,6 +2,8 @@
 
 #include "Lyric/core/RecentList.hpp"
 
+#include <QSet>
+
 #include "CoverImageProvider.hpp"
 #include "LibraryController.hpp"
 #include "PlayerController.hpp"
@@ -663,6 +665,26 @@ void YouTubeController::rememberSearch(const QVariantMap& item) {
                          [](const QVariant& a, const QVariant& b) { return recentKeyOf(a.toMap()) == recentKeyOf(b.toMap()); });
     saveRecentSearches();
     emit recentSearchesChanged();
+}
+
+QVariantList YouTubeController::videoCandidates() const {
+    QVariantList out;
+    QSet<QString> seen;
+    const QVariantList* sources[2] = {&youtubeShelves_, &forYou_};
+    for (int s = 0; s < 2; ++s) {
+        for (const QVariant& shelfValue : *sources[s]) {
+            const QVariantList items = shelfValue.toMap().value(QStringLiteral("items")).toList();
+            for (const QVariant& itemValue : items) {
+                const QVariantMap item = itemValue.toMap();
+                const QString id = item.value(QStringLiteral("videoId")).toString();
+                if (id.isEmpty() || !item.value(QStringLiteral("playable")).toBool() || seen.contains(id)) continue;
+                if (s == 1 && item.value(QStringLiteral("kind")).toString() != QLatin1String("video")) continue;
+                seen.insert(id);
+                out << item;
+            }
+        }
+    }
+    return out;
 }
 
 void YouTubeController::forgetSearch(const QString& key) {

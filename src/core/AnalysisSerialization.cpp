@@ -88,9 +88,21 @@ std::string serializeAnalysis(const TrackAnalysis& a) {
                   packTimeline(p.vocalConfidence) + ":" + packTimeline(p.percussion) + ":" + packTimeline(p.percussionConfidence);
     }
     std::string out;
+    std::string phrases = "-";
+    if (a.downbeatPhase >= 0) {
+        phrases = std::to_string(a.downbeatPhase) + ":" + num(a.downbeatConfidence) + ":" + std::to_string(a.barsPerPhrase) + ":" +
+                  num(a.phraseConfidence) + ":";
+        for (std::size_t i = 0; i < a.phraseStarts.size(); ++i) {
+            if (i) phrases += ",";
+            char buf[24];
+            std::snprintf(buf, sizeof buf, "%.2f", a.phraseStarts[i]);
+            phrases += buf;
+        }
+    }
     const std::string parts[] = {num(a.durationSeconds), num(a.loudnessLufs), num(a.peak), num(a.truePeak), num(a.loudnessRangeLu),
                                  num(a.bpm), num(a.bpmConfidence), num(a.beatPeriodSeconds), num(a.openingBeatSeconds),
-                                 num(a.closingBeatSeconds), key(a.openingKey), key(a.closingKey), num(a.activity), num(a.energy), profile};
+                                 num(a.closingBeatSeconds), key(a.openingKey), key(a.closingKey), num(a.activity), num(a.energy), profile,
+                                 phrases};
     for (std::size_t i = 0; i < std::size(parts); ++i) {
         if (i) out.push_back(';');
         out += parts[i];
@@ -100,7 +112,7 @@ std::string serializeAnalysis(const TrackAnalysis& a) {
 
 std::optional<TrackAnalysis> parseAnalysis(const std::string& text) {
     const std::vector<std::string> f = split(text, ';');
-    if (f.size() != 15) return std::nullopt;
+    if (f.size() != 16) return std::nullopt;
     TrackAnalysis a;
     a.durationSeconds = std::strtod(f[0].c_str(), nullptr);
     a.loudnessLufs = optNum(f[1]);
@@ -117,6 +129,17 @@ std::optional<TrackAnalysis> parseAnalysis(const std::string& text) {
     a.activity = std::strtod(f[12].c_str(), nullptr);
     a.energy = std::strtod(f[13].c_str(), nullptr);
     if (a.durationSeconds <= 0.0) return std::nullopt;
+    if (f[15] != "-") {
+        const std::vector<std::string> q = split(f[15], ':');
+        if (q.size() != 5) return std::nullopt;
+        a.downbeatPhase = std::atoi(q[0].c_str());
+        a.downbeatConfidence = std::strtod(q[1].c_str(), nullptr);
+        a.barsPerPhrase = std::atoi(q[2].c_str());
+        a.phraseConfidence = std::strtod(q[3].c_str(), nullptr);
+        if (!q[4].empty()) {
+            for (const std::string& t : split(q[4], ',')) a.phraseStarts.push_back(std::strtod(t.c_str(), nullptr));
+        }
+    }
     if (f[14] != "-") {
         const std::vector<std::string> p = split(f[14], ':');
         if (p.size() != 6) return std::nullopt;

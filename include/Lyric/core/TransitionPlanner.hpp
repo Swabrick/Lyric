@@ -67,6 +67,8 @@ struct TransitionOptions {
     double incomingEarliestEntrySeconds = 0.0;
     /// Whether the mixer keeps the power steady for two similar songs (see Crossfader).
     bool correlationAware = true;
+    /// Hand the low end over instead of summing two basslines when both songs drive a rhythm through a longer overlap.
+    bool bassHandover = true;
 
 
     /// Loudness every track is brought to, in LUFS. -16 suits music players
@@ -133,6 +135,7 @@ struct TransitionPlan {
     TransitionStyle style = TransitionStyle::Legacy;
     EnvelopeSpec envelope = EnvelopeSpec::equalPower();
     bool correlationAware = false;
+    bool bassHandover = false;       ///< one bassline at a time through the overlap (two driving rhythm parts)
     bool beatLocked = false;
     bool phraseAligned = false;
     bool vocalSafe = false;          ///< the vocal analysis was reliable and no lead vocals overlap

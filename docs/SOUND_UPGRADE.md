@@ -25,6 +25,17 @@ This note describes the audio changes made for `LYRIC_AUDIO_EXPERIENCE_UPGRADE_S
 * The limiter delays audio by `latencyFrames()` (~2 ms). The engine drops that many leading frames and lets the tail
   out at the end of the queue, so output length and marker positions stay exact.
 
+## Opening the next song ahead of time (the stutter at a song change)
+
+With the short output queue, anything slow at the moment of a song change is heard: opening a file or stream and
+decoding its first samples takes tens to hundreds of milliseconds (more with a slow disk, an antivirus scan or a
+network), and the queue only holds ~150 ms. The engine now opens the NEXT song 10 s before the change (25 s for a stream),
+decoding into its own buffer, and uses that slot when the change happens (the plain gapless handoff too). If it is still not
+ready when the fade is due, the engine keeps playing the current song and starts the fade when the next one can play, with a
+shorter fade. `AudioEngine::setPrefetchSeconds` (0 = off) and `setSlotOpenDelayForTesting` exist so a test can reproduce the
+stutter: with a 700 ms open and no lead time the queue starves at the change; with the lead time it never does
+(`AudioEngineTransitionSmoothnessTest`).
+
 ## Loudness (Listening level)
 
 `LoudnessMode` Off / Balanced / Strong / Night / Custom -> `ResolvedLoudness` (target, boost, cut, ceiling,

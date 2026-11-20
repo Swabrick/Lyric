@@ -2,6 +2,7 @@
 
 #include "Lyric/core/ActivityAnalysis.hpp"
 #include "Lyric/core/KeyAnalyzer.hpp"
+#include "Lyric/core/PhraseAnalysis.hpp"
 #include "Lyric/core/LoudnessMeter.hpp"
 
 #include <cstddef>
@@ -56,6 +57,14 @@ struct TrackAnalysis {
     /// Lead-vocal and percussion timelines (null for streams, for older stored analyses, or when the analysis
     /// could not run). Shared, immutable: copying a TrackAnalysis does not copy the timelines.
     std::shared_ptr<const ActivityProfile> musical;
+
+    /// Bar and phrase structure on the beat grid (empty unless the tempo was reliable and the song long enough):
+    /// the first beat of the bar (0..3 beats after the opening beat) and where each 4 or 8 bar phrase starts.
+    int downbeatPhase = -1;
+    double downbeatConfidence = 0.0;
+    int barsPerPhrase = 0;
+    double phraseConfidence = 0.0;
+    std::vector<double> phraseStarts;
     /// 0-10 "energy" for display, derived from loudness, tempo and activity
     /// (see computeEnergy()). 0 for silent tracks.
     double energy = 0.0;

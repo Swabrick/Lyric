@@ -57,6 +57,7 @@ struct TransitionReport {
     bool vocalSafe = false;
     bool beatLocked = false;
     bool correlationAware = false;
+    bool bassHandover = false;
     std::uint64_t sequence = 0;   ///< counts song changes, so a screen can tell a new one from the same one
 };
 
@@ -350,6 +351,16 @@ public:
 
     /// How much audio is mixed ahead of the speakers, in ms: smaller = controls act sooner, larger = more
     /// resistance to a stalled thread. The engine raises it by itself if it ever runs dry.
+    /// How long before a song ends the NEXT one is opened and decoding (default 10 s; 25 s for a stream; 0 = only
+    /// when the change happens). Opening a file or a stream takes tens to hundreds of milliseconds, far more than
+    /// the short output queue holds, so it must be done ahead of time or the change is heard as a stutter.
+    void setPrefetchSeconds(double seconds) { prefetchSeconds_.store(seconds, std::memory_order_relaxed); }
+    double prefetchSeconds() const { return prefetchSeconds_.load(std::memory_order_relaxed); }
+
+    /// Tests only: makes every song opened afterwards take this much longer to start decoding (a slow disk or
+    /// network), so the effect of opening a song late can be measured.
+    void setSlotOpenDelayForTesting(int ms) { slotOpenDelayMs_.store(ms, std::memory_order_relaxed); }
+
     void setOutputQueueMs(int ms);
     int outputQueueMs() const { return outputQueueMs_.load(std::memory_order_relaxed); }
 
@@ -479,6 +490,8 @@ private:
     double albumRefGainDb_ = 0.0;     // engine thread only
     bool haveAlbumRef_ = false;       // engine thread only
 
+    std::atomic<double> prefetchSeconds_{10.0};
+    std::atomic<int> slotOpenDelayMs_{0};
     std::atomic<int> outputQueueMs_{150};
     std::atomic<std::uint64_t> starvations_{0};
     bool outputPrimed_ = false;       // engine thread only

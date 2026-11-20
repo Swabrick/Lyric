@@ -24,7 +24,7 @@ PageFrame {
 
     readonly property bool searchActive: query.trim().length > 0
     readonly property bool collectionOpen: youtube ? youtube.collectionOpen : false
-    readonly property bool feedEmpty: mode === "music" ? shelves.length === 0 : forYouGrid.videos.length === 0
+    readonly property bool feedEmpty: mode === "music" ? shelves.length === 0 : forYouView.videoCount === 0
     readonly property var shelves: !youtube ? [] : (mode === "music" ? youtube.musicShelves : youtube.forYou)
 
     title: collectionOpen ? "" : qsTr("Discover")
@@ -54,7 +54,12 @@ PageFrame {
     // ---- The "..." menu of a card or row ----
     function menuFor(item, x, y) {
         const items = []
-        if (item.playable) {
+        if (item.kind === "video" && item.videoId && page.video && page.mode !== "music") {
+            // A video: it goes to the video player's own Up next list, not the music queue.
+            items.push({ text: qsTr("Play"), icon: "play", run: () => page.video.playItem(item) })
+            items.push({ text: qsTr("Play next"), icon: "next", run: () => page.video.queueItemNext(item) })
+            items.push({ text: qsTr("Add to queue"), icon: "queue", run: () => page.video.queueItem(item) })
+        } else if (item.playable) {
             items.push({ text: qsTr("Play"), icon: "play", run: () => page.youtube.play(item) })
             items.push({ text: qsTr("Play next"), icon: "next", run: () => page.youtube.playNext(item) })
             items.push({ text: qsTr("Add to queue"), icon: "queue", run: () => page.youtube.addToQueue(item) })
@@ -75,7 +80,7 @@ PageFrame {
 
     function activate(item) {
         if (item.mixQuery) youtube.playMix(item)          // a mix card: make the mix and play it
-        else if (item.kind === "video" && item.videoId && video && mode !== "music") video.openUrl("https://www.youtube.com/watch?v=" + item.videoId)
+        else if (item.kind === "video" && item.videoId && video && mode !== "music") video.playItem(item)   // opens the watch screen; keeps the title and picture for "continue watching"
         else if (item.playable) youtube.play(item)         // a song: it plays, and songs like it follow
         else youtube.openCollection(item)                  // an album, playlist or artist: open it
     }
@@ -328,7 +333,7 @@ PageFrame {
         anchors.fill: parent
         anchors.topMargin: banners.height + (banners.height > 0 ? 8 : 0)
         visible: !page.searchActive && !page.collectionOpen
-        contentHeight: (page.mode === "music" ? musicColumn.height : forYouGrid.height) + 24
+        contentHeight: (page.mode === "music" ? musicColumn.height : forYouView.height) + 24
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         onAtYEndChanged: if (atYEnd && page.youtube && page.youtube.canLoadMore && page.mode === "music") page.youtube.loadMore()
@@ -393,12 +398,12 @@ PageFrame {
         }
 
         // -- For you: a grid of videos --
-        VideoGrid {
-            id: forYouGrid
+        ForYouView {
+            id: forYouView
             width: parent.width
-            topPadding: 4
             visible: page.mode !== "music"
-            videos: page.mode !== "music" ? page.forYouVideos() : []
+            youtube: page.youtube
+            video: page.video
             onActivated: (item) => page.activate(item)
             onHinted: (item) => { if (item.videoId) page.youtube.warmVideo(item.videoId) }   // a video: look its streams up now
             onMenuRequested: (item, x, y) => page.menuFor(item, x, y)

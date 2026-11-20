@@ -144,6 +144,8 @@ int main(int argc, char* argv[]) {
     video.setStreamResolver([&youtube](const QString& url, lyric::ui::VideoController::StreamsDone done) {
         youtube.resolveVideoStreams(url, std::move(done));
     });
+    // What the video player suggests to watch next (and plays when autoplay is on): the feed's videos.
+    video.setSuggestionsProvider([&youtube]() { return youtube.videoCandidates(); });
     plugins.streams().registerScheme("yt", [resolver = youtube.sharedResolver()](const std::string& uri) { return resolver->open(uri); });
     lyric::core::AudioDecoder::setStreamRegistry(&plugins.streams());
 

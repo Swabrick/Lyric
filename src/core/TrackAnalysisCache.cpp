@@ -1,7 +1,9 @@
 #include "Lyric/core/TrackAnalysisCache.hpp"
 
+#include "Lyric/core/AnalysisPool.hpp"
 #include "Lyric/core/AnalysisSerialization.hpp"
 #include "Lyric/core/AudioDecoder.hpp"
+#include "Lyric/core/FileFingerprint.hpp"
 
 #include <atomic>
 #include <cstdlib>
@@ -19,16 +21,25 @@ struct TrackAnalysisCache::Impl {
 
     mutable std::mutex mutex;
 
-    // The permanent store. Declared BEFORE `entries`, which is destroyed first: its workers still use these.
+    // The permanent store. Declared BEFORE `pool`, which is destroyed first: its workers still use all of this.
     struct Stored {
         std::uintmax_t size = 0;
         long long mtime = 0;
+        std::string fingerprint;
         TrackAnalysis analysis;
     };
     std::string storeFile;
     std::map<std::string, Stored> stored;
+    std::map<std::string, std::string> byFingerprint;   // content fingerprint -> the path of its newest record
 
     std::map<std::string, std::shared_future<Result>> entries;
+
+    // Shared with every worker so the destructor can ask them all to stop.
+    std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
+
+    // Analysis runs on a couple of worker threads, in the order asked for (see AnalysisPool). Declared LAST so it is
+    // destroyed FIRST: that joins the workers while everything they touch still exists.
+    AnalysisPool pool;
 
     static bool identityOf(const std::string& path, std::uintmax_t& size, long long& mtime) {
         std::error_code ec;
@@ -41,23 +52,28 @@ struct TrackAnalysisCache::Impl {
         return true;
     }
 
-    void remember(const std::string& path, std::uintmax_t size, long long mtime, const TrackAnalysis& a) {
-        std::lock_guard<std::mutex> lock(mutex);
-        stored[path] = Stored{size, mtime, a};
+    // (the caller holds `mutex`)
+    void rememberLocked(const std::string& path, std::uintmax_t size, long long mtime, const std::string& fingerprint,
+                        const TrackAnalysis& a) {
+        stored[path] = Stored{size, mtime, fingerprint, a};
+        if (!fingerprint.empty()) byFingerprint[fingerprint] = path;
         if (storeFile.empty()) return;
         std::ofstream out(storeFile, std::ios::app);
         if (out) {
-            out << 'A' << kAnalysisStoreVersion << '|' << size << '|' << mtime << '|' << serializeAnalysis(a) << '|' << path << '\n';
+            out << 'A' << kAnalysisStoreVersion << '|' << size << '|' << mtime << '|' << fingerprint << '|' << serializeAnalysis(a)
+                << '|' << path << '\n';
         }
     }
 
-    // Shared with every worker so the destructor can ask them all to stop.
-    std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
+    void remember(const std::string& path, std::uintmax_t size, long long mtime, const std::string& fingerprint, const TrackAnalysis& a) {
+        std::lock_guard<std::mutex> lock(mutex);
+        rememberLocked(path, size, mtime, fingerprint, a);
+    }
 
     ~Impl() {
         cancel->store(true);
-        // `entries` is destroyed next; each std::async future blocks until
-        // its worker has noticed the flag and returned.
+        // `pool` is destroyed next: it drops what is still queued and waits for the analyses that are running (they
+        // notice the flag and return).
     }
 };
 
@@ -73,23 +89,26 @@ void TrackAnalysisCache::setStoreFile(const std::string& file) {
     const std::string wanted = "A" + std::to_string(kAnalysisStoreVersion);
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        // A<version>|size|mtime|<analysis>|path  (the path may contain '|': it is everything after the 4th bar)
-        std::size_t bars[4];
+        // A<version>|size|mtime|fingerprint|<analysis>|path  (the path may contain '|': it is everything after the 5th bar)
+        std::size_t bars[5];
         std::size_t from = 0;
         bool ok = true;
-        for (int i = 0; i < 4 && ok; ++i) {
+        for (int i = 0; i < 5 && ok; ++i) {
             bars[i] = line.find('|', from);
             ok = bars[i] != std::string::npos;
             from = ok ? bars[i] + 1 : from;
         }
         if (!ok || line.compare(0, bars[0], wanted) != 0) continue;   // malformed, or another analysis version
-        auto analysis = parseAnalysis(line.substr(bars[2] + 1, bars[3] - bars[2] - 1));
+        auto analysis = parseAnalysis(line.substr(bars[3] + 1, bars[4] - bars[3] - 1));
         if (!analysis) continue;
         Impl::Stored s;
         s.size = static_cast<std::uintmax_t>(std::strtoull(line.substr(bars[0] + 1, bars[1] - bars[0] - 1).c_str(), nullptr, 10));
         s.mtime = std::strtoll(line.substr(bars[1] + 1, bars[2] - bars[1] - 1).c_str(), nullptr, 10);
+        s.fingerprint = line.substr(bars[2] + 1, bars[3] - bars[2] - 1);
         s.analysis = std::move(*analysis);
-        impl_->stored[line.substr(bars[3] + 1)] = std::move(s);   // later lines replace earlier ones
+        const std::string path = line.substr(bars[4] + 1);
+        if (!s.fingerprint.empty()) impl_->byFingerprint[s.fingerprint] = path;   // later lines replace earlier ones
+        impl_->stored[path] = std::move(s);
     }
 }
 
@@ -101,24 +120,47 @@ void TrackAnalysisCache::request(const std::string& path) {
     std::uintmax_t size = 0;
     long long mtime = 0;
     const bool haveIdentity = !AudioDecoder::isRemote(path) && Impl::identityOf(path, size, mtime);
+    std::string fingerprint;
     if (haveIdentity) {
-        if (const auto it = impl_->stored.find(path); it != impl_->stored.end() && it->second.size == size && it->second.mtime == mtime) {
-            std::promise<Impl::Result> known;
-            known.set_value(it->second.analysis);
-            impl_->entries.emplace(path, known.get_future().share());
+        const auto known = impl_->stored.find(path);
+        if (known != impl_->stored.end() && known->second.size == size && known->second.mtime == mtime) {
+            std::promise<Impl::Result> ready;
+            ready.set_value(known->second.analysis);
+            impl_->entries.emplace(path, ready.get_future().share());
             return;
+        }
+        // Not under this path (or the file was touched): is it a file already analysed - moved, renamed, copied,
+        // re-saved with the same audio? Its content fingerprint says so.
+        fingerprint = fileFingerprint(path);
+        if (!fingerprint.empty()) {
+            const auto same = impl_->byFingerprint.find(fingerprint);
+            if (same != impl_->byFingerprint.end()) {
+                const auto record = impl_->stored.find(same->second);
+                if (record != impl_->stored.end() && record->second.size == size) {
+                    const TrackAnalysis reused = record->second.analysis;
+                    impl_->rememberLocked(path, size, mtime, fingerprint, reused);
+                    std::promise<Impl::Result> ready;
+                    ready.set_value(reused);
+                    impl_->entries.emplace(path, ready.get_future().share());
+                    return;
+                }
+            }
         }
     }
     Impl* impl = impl_.get();
     std::shared_ptr<std::atomic<bool>> cancel = impl_->cancel;
-    impl_->entries.emplace(
-        path, std::async(std::launch::async, [impl, path, cancel, haveIdentity, size, mtime]() {
-                  auto result = analyzeFile(path, [cancel]() { return !cancel->load(); });
-                  if (result && haveIdentity) {
-                      impl->remember(path, size, mtime, *result);
-                  }
-                  return result;
-              }).share());
+    auto promise = std::make_shared<std::promise<Impl::Result>>();
+    impl_->entries.emplace(path, promise->get_future().share());
+    impl_->pool.submit([impl, path, cancel, haveIdentity, size, mtime, fingerprint, promise]() {
+        Impl::Result result;
+        if (!cancel->load()) {
+            result = analyzeFile(path, [cancel]() { return !cancel->load(); });
+        }
+        if (result && haveIdentity) {
+            impl->remember(path, size, mtime, fingerprint.empty() ? fileFingerprint(path) : fingerprint, *result);
+        }
+        promise->set_value(std::move(result));
+    });
 }
 
 TrackAnalysisCache::State TrackAnalysisCache::state(const std::string& path) const {

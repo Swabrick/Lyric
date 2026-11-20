@@ -41,10 +41,16 @@ Window {
     readonly property url profilePicture: settings ? settings.profilePicture : ""
 
     // The slim player bar shows on every screen that doesn't already have full controls.
-    readonly property bool showMini: player !== null && player.hasTrack && page !== "nowplaying" && page !== "video"
+    readonly property bool showMini: player !== null && player.hasTrack && page !== "nowplaying" && page !== "video" && !videoOpen
 
     readonly property bool onNowPlaying: page === "nowplaying"
     readonly property bool inVideoPage: page === "video"
+    // A video is open. On the video page it is the watch screen (inside the window, next to the sidebar); on any other
+    // page it carries on in a small player docked in the corner; only "Fullscreen" takes the whole window.
+    readonly property bool videoOpen: video !== null && video.active
+    readonly property bool videoMini: videoOpen && !inVideoPage
+    readonly property bool videoFullscreen: inVideoPage && fullscreen
+    property string videoLayout: "watch"     // watch | theater
     property string pageBeforeVideo: "library"
     readonly property bool fullscreen: visibility === Window.FullScreen
 
@@ -61,6 +67,14 @@ Window {
 
     function toggleFullscreen() {
         visibility = fullscreen ? Window.Windowed : Window.FullScreen
+    }
+
+    // Leaves the watch screen but keeps the video playing, in the mini player.
+    function minimizeVideo() {
+        if (fullscreen)
+            visibility = Window.Windowed
+        if (inVideoPage)
+            page = pageBeforeVideo
     }
 
     // Leaves the video screen: the video is saved ("continue watching") and closed.
@@ -93,10 +107,10 @@ Window {
     Component.onCompleted: {
         App.host = window
         // Offline: Home (your own files). Online: back to where you were.
-        if (startOnline && settings && settings.lastPage.length > 0)
+        if (startOnline && settings && settings.lastPage.length > 0 && settings.lastPage !== "video")
             page = settings.lastPage
     }
-    onPageChanged: if (settings) settings.lastPage = page
+    onPageChanged: if (settings && page !== "video") settings.lastPage = page   // (a video is not there after a restart)
 
     function openMenu(x, y, items) { contextMenu.openAt(x, y, items) }
 
@@ -171,7 +185,7 @@ Window {
 
     Sidebar {
         id: sidebar
-        visible: !window.inVideoPage
+        visible: !window.videoFullscreen
         x: 0
         y: 0
         width: Theme.sidebarWidth
@@ -207,7 +221,7 @@ Window {
     TopBar {
         id: topBar
         objectName: "topBar"
-        visible: !window.inVideoPage
+        visible: !window.videoFullscreen
         z: 40      // above the pages, so the search drop-down can hang over them
         x: Theme.sidebarWidth
         y: 0
@@ -237,10 +251,10 @@ Window {
     Item {
         id: pageArea
         // The video screen covers the whole window (no sidebar or top bar).
-        x: window.inVideoPage ? 0 : Theme.sidebarWidth
-        y: window.inVideoPage ? 0 : Theme.topBarHeight
-        width: window.inVideoPage ? parent.width : parent.width - Theme.sidebarWidth - Theme.windowMarginRight
-        height: window.inVideoPage ? parent.height : parent.height - Theme.topBarHeight - Theme.windowMarginBottom - (window.showMini ? miniPlayer.height + Theme.gutter : 0)
+        x: window.videoFullscreen ? 0 : Theme.sidebarWidth
+        y: window.videoFullscreen ? 0 : Theme.topBarHeight
+        width: window.videoFullscreen ? parent.width : parent.width - Theme.sidebarWidth - Theme.windowMarginRight
+        height: window.videoFullscreen ? parent.height : parent.height - Theme.topBarHeight - Theme.windowMarginBottom - (window.showMini ? miniPlayer.height + Theme.gutter : 0)
 
         // Each page fades in/out; hidden pages are not drawn and take no input.
         component PageSlot: Item {
@@ -258,18 +272,32 @@ Window {
         PageSlot { name: "playlists"; PlaylistsPage { id: playlistsPage; anchors.fill: parent; library: window.library; player: window.player; query: topBar.searchText } }
         PageSlot { name: "settings"; SettingsPage { anchors.fill: parent; library: window.library; player: window.player; settings: window.settings; sound: window.sound; glass: window.glass; media: window.media; plugins: window.plugins; youtube: window.youtube; pulse: window.pulse } }
         PageSlot { name: "nowplaying"; NowPlayingPage { anchors.fill: parent; player: window.player; library: window.library; settings: window.settings; blur: window.glass ? window.glass.blurAvailable : false } }
-        PageSlot {
-            name: "video"
-            VideoPage {
-                anchors.fill: parent
-                video: window.video
-                mainWindow: window
-                fullscreen: window.fullscreen
-                shown: window.inVideoPage && window.visible
-                onBackRequested: window.closeVideo()
-                onFullscreenToggled: window.toggleFullscreen()
-            }
-        }
+    }
+
+    // The video: one persistent stage (it owns the native video surface, so the picture never has to be re-attached):
+    // the watch screen on the video page, a small docked player on the other pages, the whole window in fullscreen.
+    VideoPage {
+        id: videoStage
+        visible: window.videoOpen
+        z: 35
+        video: window.video
+        mainWindow: window
+        fullscreen: window.videoFullscreen
+        shown: window.videoOpen && window.visible
+        layout: window.videoMini ? "mini" : window.videoLayout
+        readonly property real miniWidth: 384
+        x: window.videoMini ? parent.width - Theme.windowMarginRight - width - 14
+                            : (window.videoFullscreen ? 0 : Theme.sidebarWidth)
+        y: window.videoMini ? parent.height - Theme.windowMarginBottom - height - 14
+                            : (window.videoFullscreen ? 0 : Theme.topBarHeight)
+        width: window.videoMini ? miniWidth : (window.videoFullscreen ? parent.width : parent.width - Theme.sidebarWidth - Theme.windowMarginRight)
+        height: window.videoMini ? miniWidth * 9 / 16 + 56
+                                 : (window.videoFullscreen ? parent.height : parent.height - Theme.topBarHeight - Theme.windowMarginBottom)
+        onBackRequested: window.minimizeVideo()
+        onCloseRequested: window.closeVideo()
+        onExpandRequested: window.navigate("video")
+        onFullscreenToggled: window.toggleFullscreen()
+        onLayoutRequested: (layout) => window.videoLayout = layout
     }
 
     MiniPlayer {
@@ -334,7 +362,9 @@ Window {
         function onStarted(path) {
             if (window.player && window.player.playing)
                 window.player.pause()
-            window.navigate("video")
+            // A video that began by itself (the queue, autoplay) carries on where it is; one you chose opens the watch screen.
+            if (!window.video.lastStartAutomatic)
+                window.navigate("video")
         }
         function onEnded() { window.closeVideo() }
         function onMessage(text) { toast.show(text) }

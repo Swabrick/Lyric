@@ -96,6 +96,7 @@ struct ActivityExtractor::Impl {
         double vocalSum = 0.0, vocalWeight = 0.0, confSum = 0.0, percSum = 0.0, percConfSum = 0.0, count = 0.0;
     };
     std::vector<Bin> bins;
+    HopFeatures features;
     double hopSeconds;
     std::size_t hopIndex = 0;
     bool stereo;
@@ -140,7 +141,7 @@ struct ActivityExtractor::Impl {
         // the three before it. A drum hit does it in a few milliseconds; a voice, a pad or a bass note does not.
         // The low band (a one-pole low-pass at 150 Hz) and the top (a first difference) are watched separately too:
         // inside a full mix a kick barely changes the total, but it changes the low band a lot.
-        double maxRiseDb = 0.0;
+        double maxRiseDb = 0.0, lowRiseDb = 0.0;
         for (int sf = 0; sf < kN / 256; ++sf) {
             double e[3] = {0.0, 0.0, 0.0};
             for (int i = sf * 256; i < (sf + 1) * 256; ++i) {
@@ -157,7 +158,9 @@ struct ActivityExtractor::Impl {
                 const double before = (subEnergy[band][0] + subEnergy[band][1] + subEnergy[band][2]) / 3.0;
                 const double floorE = band == 1 ? 1e-8 : 1e-7;
                 if (energy > floorE && before > floorE * 0.01) {
-                    maxRiseDb = std::max(maxRiseDb, 10.0 * std::log10(energy / before));
+                    const double rise = 10.0 * std::log10(energy / before);
+                    maxRiseDb = std::max(maxRiseDb, rise);
+                    if (band == 1) lowRiseDb = std::max(lowRiseDb, rise);
                 }
                 subEnergy[band][0] = subEnergy[band][1];
                 subEnergy[band][1] = subEnergy[band][2];
@@ -176,6 +179,9 @@ struct ActivityExtractor::Impl {
         }
 
         const double levelDb = 10.0 * std::log10(std::max(ms, 1e-12));
+        features.hopSeconds = hopSeconds;
+        features.lowOnset.push_back(static_cast<float>(std::clamp(lowRiseDb, 0.0, 24.0)));
+        features.energyDb.push_back(static_cast<float>(levelDb));
         const double levelConf = smooth01(levelDb, -62.0, -44.0);
 
         double emVoc = 0.0, esVoc = 0.0, emAll = 0.0;
@@ -302,6 +308,10 @@ void ActivityExtractor::process(const float* interleaved, std::size_t frameCount
             s.accCount = 0;
         }
     }
+}
+
+const HopFeatures& ActivityExtractor::hopFeatures() const {
+    return impl_->features;
 }
 
 ActivityProfile ActivityExtractor::finish() {

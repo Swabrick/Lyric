@@ -84,6 +84,17 @@ bool usableTempo(const TrackAnalysis& t, const TransitionOptions& o) {
            t.openingBeatSeconds.has_value() && t.closingBeatSeconds.has_value();
 }
 
+// Phrase boundaries the analysis is confident about.
+bool usablePhrases(const TrackAnalysis& t) { return t.phraseConfidence >= 0.3 && !t.phraseStarts.empty(); }
+
+bool nearPhraseStart(const TrackAnalysis& t, double seconds, double tolerance = 0.08) {
+    if (!usablePhrases(t)) return false;
+    for (double s : t.phraseStarts) {
+        if (std::abs(s - seconds) <= tolerance) return true;
+    }
+    return false;
+}
+
 bool usableProfile(const ActivityProfile* p) {
     return p != nullptr && !p->empty() && p->overallConfidence >= 0.40 && p->durationSeconds() > 2.0;
 }
@@ -104,7 +115,8 @@ struct Candidate {
     double entry = 0.0;       // in the incoming song
     EnvelopeSpec envelope;
     bool locked = false;
-    bool phrase = false;
+    bool phrase = false;       // the fade starts on a phrase boundary of the outgoing song
+    bool entryPhrase = false;  // ... and enters the incoming song on one of its phrase starts / a bar start
     double vocalConflict = 0.0;
     double percConflict = 0.0;
     double score = -1e9;
@@ -210,6 +222,12 @@ TransitionPlan planIntelligentTransition(const TrackAnalysis& out, const TrackAn
             const double lv = po->lastVocalEndSeconds;
             for (double off : {-0.25 * d, 0.0, 0.2, 0.6}) starts.push_back(lv + off);
         }
+        if (usablePhrases(out)) {
+            // ... or on a phrase boundary of the song (a new section of the music begins there).
+            for (double ps : out.phraseStarts) {
+                if (ps > outDur - 45.0 && ps + d <= outDur + 1e-6) starts.push_back(ps);
+            }
+        }
         if (usableProfile(po)) {
             // ... or at the end of any earlier vocal phrase near the end of the song.
             for (const ActivitySegment& seg : po->vocalPhrases) {
@@ -242,6 +260,23 @@ TransitionPlan planIntelligentTransition(const TrackAnalysis& out, const TrackAn
             if (first < entryBase) first += std::ceil((entryBase - first) / beat.incomingPeriod) * beat.incomingPeriod;
             entries.push_back(first);
             for (int bars : {1, 2, 4, 8}) entries.push_back(first + bars * 4.0 * beat.incomingPeriod);
+        }
+        if (in.downbeatPhase >= 0 && in.downbeatConfidence >= 0.15 && usableTempo(in, o)) {
+            // The first bar line of the incoming song at or after its earliest entry, and a few bars on.
+            const double bar = 4.0 * in.beatPeriodSeconds;
+            double first = in.openingBeatSeconds.value_or(0.0) + in.downbeatPhase * in.beatPeriodSeconds;
+            first -= std::floor(first / bar) * bar;
+            if (first < entryBase) first += std::ceil((entryBase - first) / bar) * bar;
+            for (int bars : {0, 1, 2, 4}) entries.push_back(first + bars * bar);
+        }
+        if (usablePhrases(in)) {
+            // The first phrase start at or after the earliest entry (a song is entered at its start, not deep inside it).
+            for (double ps : in.phraseStarts) {
+                if (ps >= entryBase - 1e-6) {
+                    entries.push_back(ps);
+                    break;
+                }
+            }
         }
         if (usableProfile(pi) && pi->firstVocalSeconds >= 0.0) {
             // Enter later so the incoming vocal arrives after most of the fade (an instrumental runway).
@@ -293,11 +328,12 @@ TransitionPlan planIntelligentTransition(const TrackAnalysis& out, const TrackAn
         if (c.locked) s += beatBias ? 3.0 : 1.5;
         else if (beatBias && beat.ok) s -= 1.0;
         if (c.phrase) s += 0.8;
+        if (c.entryPhrase && c.entry - entryBase < 1.0) s += 0.5;   // entering at the song's own first bar / phrase
         if (keysCompatible.has_value()) {
             s += *keysCompatible ? 0.6 : -0.8 * (c.duration / 6.0);
         }
         s -= 0.8 * energyGap;
-        s -= 0.12 * c.cutEarly;                          // the outgoing song's own ending is worth something
+        s -= 0.20 * c.cutEarly;                          // the outgoing song's own ending is worth something
         s -= 0.10 * std::max(0.0, c.entry - entryBase);  // so is the incoming song's own beginning
         s -= (vocalBias ? 12.0 : 6.0) * vConflict;
         s -= (airBias ? 3.5 : 2.5) * c.percConflict;
@@ -334,6 +370,14 @@ TransitionPlan planIntelligentTransition(const TrackAnalysis& out, const TrackAn
                     if (c.locked) {
                         const double barsBack = (beat.closing - s) / (4.0 * beat.period);
                         c.phrase = std::abs(barsBack - std::round(barsBack)) < 0.02;
+                    }
+                    if (nearPhraseStart(out, s)) c.phrase = true;
+                    if (nearPhraseStart(in, e)) c.entryPhrase = true;
+                    if (!c.entryPhrase && in.downbeatPhase >= 0 && in.downbeatConfidence >= 0.15 && usableTempo(in, o)) {
+                        const double bar = 4.0 * in.beatPeriodSeconds;
+                        const double offs = in.openingBeatSeconds.value_or(0.0) + in.downbeatPhase * in.beatPeriodSeconds;
+                        const double q = (e - offs) / bar;
+                        c.entryPhrase = std::abs(q - std::round(q)) < 0.02;   // on a bar line
                     }
                     c.cutEarly = std::max(0.0, (outDur - (s + d)));
                     evaluate(c);
@@ -379,6 +423,9 @@ TransitionPlan planIntelligentTransition(const TrackAnalysis& out, const TrackAn
     plan.incomingStartSeconds = c.entry;
     plan.envelope = c.envelope;
     plan.correlationAware = o.correlationAware && c.duration > micro + 1e-9;
+    // Two driving rhythm parts through an overlap of a few seconds: keep only one bassline / kick at a time.
+    plan.bassHandover = o.bassHandover && c.duration >= 2.5 && po && pi &&
+                        po->meanPercussion(c.start, c.start + c.duration) > 0.4f && pi->meanPercussion(c.entry, c.entry + c.duration) > 0.4f;
     plan.beatLocked = c.locked;
     plan.phraseAligned = c.phrase;
     plan.vocalsKnown = vocalsKnown;

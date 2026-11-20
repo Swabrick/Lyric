@@ -59,11 +59,24 @@ from the sound upgrade stays after the mix as the peak guard.
 `kAnalysisStoreVersion` (raise it whenever the analyser changes). Timelines are stored at 0.4 s, 4 bits (about 2 KB per
 song). The key is not a content fingerprint: a file replaced by an identical-size, identical-time file would be trusted.
 
-## Not done (still open from the spec)
+## Added after the first version
 
-Beat timestamps and downbeat / phrase-boundary detection (phrases are inferred from the beat grid: 4-bar steps back from
-the last beat); anacrusis detection; tempo drift; gradual tempo-rate smoothing beyond what the variable-speed reader
-already does; section labelling (intro / verse / chorus); the optional low-frequency hand-over EQ (7.4); a bounded
-analysis thread pool (each request still starts its own thread, as before); content fingerprints; battery and thermal
-adaptation; per-transition manual override and a transition explanation on the Now Playing screen (the label is in
-Settings and Diagnostics); the listening-test matrix and its tuning.
+* **Bar and phrase structure** (`PhraseAnalysis`): the first beat of the bar from low-band onset accents (kick and bass hit
+  harder on beat 1), and 4 or 8 bar phrases from how much the music changes (level, kick activity, vocal, rhythm) across each
+  boundary. Stored with the analysis. The planner starts fades on phrase boundaries and enters the next song on its first bar
+  or phrase. Verified on a synthetic 64 s song: all four downbeat offsets and the 16 s phrase grid are found exactly.
+  Assumes 4/4 and a steady tempo; for anything else the confidences are low and the planner ignores it.
+* **Bass hand-over** (`Crossfader`, `bassHandover`): below about 140 Hz the outgoing song keeps its bass for the first third
+  of the overlap and the incoming bass takes over in the last third (two basslines or kicks never sum); everything above
+  follows the envelope. The planner asks for it when both songs drive a rhythm through an overlap of 2.5 s or more.
+* **Bounded analysis** (`AnalysisPool`): at most two worker threads (half the processor threads) analyse songs in the order
+  asked for, for both the full analysis and the loudness measurement.
+* **Content fingerprints** (`FileFingerprint`): size plus a hash of three 16 KB samples. A moved, renamed, copied or touched
+  file is recognised from the store without decoding. (The stored record version is now 5.)
+
+## Still open
+
+Section labelling (intro, verse, chorus: needs repetition detection); anacrusis; tempo drift and meter other than 4/4;
+battery and thermal adaptation; a per-transition manual override and the transition label on the Now Playing screen (it is
+in Settings and Diagnostics); the listening-test matrix and tuning of every threshold in `ActivityAnalysis.cpp`,
+`PhraseAnalysis.cpp` and `IntelligentPlanner.cpp`.

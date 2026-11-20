@@ -23,6 +23,11 @@ public:
 
     ~RecordingSink() override { stop(); }
 
+    /// Pretend to be a real sound device for the engine's purposes (it then counts a drained queue as an
+    /// underrun and limits how long it waits on slow work). Only meaningful with a paced sink.
+    void setRealTime(bool on) { realTime_ = on; }
+    bool isRealTime() const override { return realTime_; }
+
     bool start(lyric::core::RingBuffer<float>& source, int /*sampleRate*/, int /*channelCount*/) override {
         stopping_ = false;
         thread_ = std::thread([this, &source]() {
@@ -97,6 +102,7 @@ public:
     std::size_t recordedCount() const { return recordedCount_.load(std::memory_order_acquire); }
 
 private:
+    bool realTime_ = false;
     int samplesPerMillisecond_;
     std::atomic<bool> stopping_{false};
     std::atomic<bool> paused_{false};

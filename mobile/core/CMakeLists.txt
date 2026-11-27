@@ -61,3 +61,15 @@ add_executable(lyric_core_tests ${CORE_TESTS})
 target_include_directories(lyric_core_tests PRIVATE "${LYRIC_ROOT}/tests")
 target_link_libraries(lyric_core_tests PRIVATE lyric_core gtest gtest_main)
 target_link_options(lyric_core_tests PRIVATE -Wl,-z,max-page-size=16384)
+
+# ---- Command-line player for trying the engine on a phone ----
+add_executable(lyric_play tools/lyric_play.cpp)
+target_link_libraries(lyric_play PRIVATE lyric_core)
+target_link_options(lyric_play PRIVATE -Wl,-z,max-page-size=16384)
+
+# ---- The shared library the app loads: the C interface over the engine ----
+add_library(lyric_engine SHARED src/lyric_c.cpp)
+target_include_directories(lyric_engine PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
+target_link_libraries(lyric_engine PRIVATE lyric_core)
+target_compile_options(lyric_engine PRIVATE -fvisibility=hidden -Wall -Wextra -Wpedantic)
+target_link_options(lyric_engine PRIVATE -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL)

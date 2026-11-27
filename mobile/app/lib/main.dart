@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'engine/file_probe.dart';
 import 'engine/lyric_engine.dart';
 
-const _testFile = '/data/data/com.booker.lyric/files/test.mp3';
+const _testFile = '/data/data/com.booker.lyric/files/long.mp3';
+const _channel = MethodChannel('com.booker.lyric/playback');
 
 void main() => runApp(const LyricSpikeApp());
 
@@ -62,9 +64,10 @@ class _SpikeScreenState extends State<SpikeScreen> {
     });
   }
 
-  void _play() {
+  Future<void> _play() async {
     final engine = _engine;
     if (engine == null) return;
+    await _channel.invokeMethod<void>('start');
     final watch = Stopwatch()..start();
     final code = engine.play(_testFile);
     watch.stop();
@@ -73,6 +76,11 @@ class _SpikeScreenState extends State<SpikeScreen> {
       _playCallTime = '${watch.elapsedMilliseconds} ms';
       _message = code == 0 ? 'Play requested' : 'Play failed ($code): ${engine.lastError}';
     });
+  }
+
+  Future<void> _stop() async {
+    _engine?.stop();
+    await _channel.invokeMethod<void>('stop');
   }
 
   @override
@@ -111,7 +119,7 @@ class _SpikeScreenState extends State<SpikeScreen> {
               OutlinedButton(
                   onPressed: engine == null ? null : () => engine.seekMs(10000),
                   child: const Text('Seek to 10 s')),
-              OutlinedButton(onPressed: engine?.stop, child: const Text('Stop')),
+              OutlinedButton(onPressed: engine == null ? null : _stop, child: const Text('Stop')),
             ]),
           ],
         ),

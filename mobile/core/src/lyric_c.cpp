@@ -153,4 +153,10 @@ const char* lyric_last_error(lyric_engine* engine) {
     return engine != nullptr ? engine->lastError.c_str() : "no engine";
 }
 
+void lyric_set_volume(lyric_engine* engine, float volume) {
+    if (engine != nullptr) {
+        try { engine->engine.setVolume(volume); } catch (...) {}
+    }
+}
+
 }  // extern "C"

@@ -48,6 +48,7 @@ LYRIC_API void lyric_pause(lyric_engine* engine);
 LYRIC_API void lyric_resume(lyric_engine* engine);
 LYRIC_API void lyric_stop(lyric_engine* engine);
 LYRIC_API int32_t lyric_seek_ms(lyric_engine* engine, int64_t position_ms);
+LYRIC_API void lyric_set_volume(lyric_engine* engine, float volume); /* 0.0 to 1.0 */
 
 LYRIC_API int32_t lyric_get_state(lyric_engine* engine);
 LYRIC_API int64_t lyric_get_position_ms(lyric_engine* engine);

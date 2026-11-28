@@ -1,62 +1,48 @@
 package com.booker.lyric
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.OptIn
-import androidx.media3.common.Player
-import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
-/** Media3 session service: media notification, lock screen and headset buttons. */
+/** Media3 session service: media notification, lock screen, headset buttons and audio focus. */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     private var session: MediaSession? = null
+    private var focus: AudioFocusController? = null
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                focus?.onBecomingNoisy()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         Log.i(TAG, "onCreate")
-        val player = LyricPlayer(Looper.getMainLooper())
-        player.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                Log.i(TAG, "player playbackState=$playbackState")
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                Log.i(TAG, "player playWhenReady=$playWhenReady")
-            }
-
-            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                Log.i(TAG, "player timeline windows=${timeline.windowCount}")
-            }
-        })
-        session = MediaSession.Builder(this, player).build()
+        session = MediaSession.Builder(this, LyricPlayer(Looper.getMainLooper())).build()
+        // No MediaController binds to this service, so onGetSession is never called.
+        // The session must be added explicitly or Media3 shows no notification.
         session?.let { addSession(it) }
-        Log.i(TAG, "session created and added to service")
+
+        focus = AudioFocusController(this).also {
+            EngineHolder.focus = it
+            it.start()
+        }
+        registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.i(TAG, "onStartCommand")
-        return super.onStartCommand(intent, flags, startId)
-    }
-
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        Log.i(TAG, "onGetSession from ${controllerInfo.packageName}")
-        return session
-    }
-
-    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        val p = session.player
-        Log.i(
-            TAG,
-            "onUpdateNotification foregroundRequired=$startInForegroundRequired " +
-                "state=${p.playbackState} playWhenReady=${p.playWhenReady} items=${p.mediaItemCount}"
-        )
-        super.onUpdateNotification(session, startInForegroundRequired)
-    }
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Keep playing when the app is swiped away; stop the service only if paused.
@@ -68,6 +54,10 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         Log.i(TAG, "onDestroy")
+        unregisterReceiver(noisyReceiver)
+        focus?.stop()
+        EngineHolder.focus = null
+        focus = null
         session?.run {
             player.release()
             release()

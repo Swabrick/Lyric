@@ -11,6 +11,7 @@ object NativeEngine {
     external fun pause(handle: Long)
     external fun resume(handle: Long)
     external fun stop(handle: Long)
+    external fun setVolume(handle: Long, volume: Float)
     external fun seekMs(handle: Long, positionMs: Long): Int
     external fun state(handle: Long): Int
     external fun positionMs(handle: Long): Long

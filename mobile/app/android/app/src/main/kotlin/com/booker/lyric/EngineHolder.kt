@@ -16,6 +16,10 @@ object EngineHolder {
     @Volatile
     var artist: String = ""
 
+    /** Set by the playback service while it runs. */
+    @Volatile
+    var focus: AudioFocusController? = null
+
     @Synchronized
     fun getOrCreate(): Long {
         if (handle == 0L) {

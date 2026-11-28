@@ -61,4 +61,9 @@ JNIEXPORT jlong JNICALL Java_com_booker_lyric_NativeEngine_durationMs(JNIEnv*, j
     return lyric_get_duration_ms(eng(handle));
 }
 
+JNIEXPORT void JNICALL Java_com_booker_lyric_NativeEngine_setVolume(JNIEnv*, jobject, jlong handle,
+                                                                  jfloat volume) {
+    lyric_set_volume(eng(handle), volume);
+}
+
 }  // extern "C"

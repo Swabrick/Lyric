@@ -84,7 +84,12 @@ class LyricPlayer(looper: Looper) : SimpleBasePlayer(looper) {
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         val h = EngineHolder.handle
         if (h != 0L) {
-            if (playWhenReady) NativeEngine.resume(h) else NativeEngine.pause(h)
+            if (playWhenReady) {
+                NativeEngine.resume(h)
+            } else {
+                EngineHolder.focus?.userPaused()
+                NativeEngine.pause(h)
+            }
         }
         return Futures.immediateVoidFuture()
     }

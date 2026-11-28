@@ -1,51 +1,82 @@
 package com.booker.lyric
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
 import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.IBinder
+import android.os.Looper
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
 
-/**
- * Stage 1: keeps the process alive as a media-playback foreground service while
- * music plays. The engine itself still lives with the Dart side; it moves in here
- * in stage 2.
- */
-class PlaybackService : Service() {
+/** Media3 session service: media notification, lock screen and headset buttons. */
+@OptIn(UnstableApi::class)
+class PlaybackService : MediaSessionService() {
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private var session: MediaSession? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        Log.i(TAG, "onCreate")
+        val player = LyricPlayer(Looper.getMainLooper())
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                Log.i(TAG, "player playbackState=$playbackState")
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                Log.i(TAG, "player playWhenReady=$playWhenReady")
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                Log.i(TAG, "player timeline windows=${timeline.windowCount}")
+            }
+        })
+        session = MediaSession.Builder(this, player).build()
+        session?.let { addSession(it) }
+        Log.i(TAG, "session created and added to service")
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Playback", NotificationManager.IMPORTANCE_LOW)
+        Log.i(TAG, "onStartCommand")
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        Log.i(TAG, "onGetSession from ${controllerInfo.packageName}")
+        return session
+    }
+
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        val p = session.player
+        Log.i(
+            TAG,
+            "onUpdateNotification foregroundRequired=$startInForegroundRequired " +
+                "state=${p.playbackState} playWhenReady=${p.playWhenReady} items=${p.mediaItemCount}"
         )
-        val openApp = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        val notification = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Lyric")
-            .setContentText("Playing")
-            .setContentIntent(openApp)
-            .setOngoing(true)
-            .build()
-        startForeground(
-            NOTIFICATION_ID,
-            notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        )
-        return START_NOT_STICKY
+        super.onUpdateNotification(session, startInForegroundRequired)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep playing when the app is swiped away; stop the service only if paused.
+        val player = session?.player
+        if (player == null || !player.playWhenReady) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        Log.i(TAG, "onDestroy")
+        session?.run {
+            player.release()
+            release()
+        }
+        session = null
+        super.onDestroy()
     }
 
     private companion object {
-        const val CHANNEL_ID = "playback"
-        const val NOTIFICATION_ID = 1
+        const val TAG = "LyricService"
     }
 }

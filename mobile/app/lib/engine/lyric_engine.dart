@@ -3,7 +3,9 @@ import 'dart:ffi' as ffi;
 import 'package:ffi/ffi.dart';
 
 /// Thin Dart wrapper over the C interface in lyric_c.h (mobile/core/include).
-/// Hand-written for the spike; the TRD generates this with ffigen later.
+/// The engine itself is created natively and shared with the playback service,
+/// so this class only attaches to it. Hand-written for now; the TRD generates this
+/// with ffigen later.
 class LyricEngine {
   LyricEngine._(this._lib, this._handle) {
     _playUri = _lib.lookupFunction<
@@ -48,19 +50,18 @@ class LyricEngine {
   late final int Function(ffi.Pointer<ffi.Void>) _getStarvations;
   late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>) _lastError;
 
-  /// Loads liblyric_engine.so and creates an engine. Throws if it cannot.
-  static LyricEngine create() {
+  /// Attaches to the engine the Android service owns. [address] comes from the
+  /// platform channel ("engine"). Throws if the library or ABI is wrong.
+  static LyricEngine attach(int address) {
+    if (address == 0) {
+      throw StateError('No engine address');
+    }
     final lib = ffi.DynamicLibrary.open('liblyric_engine.so');
     final abi = lib.lookupFunction<ffi.Int32 Function(), int Function()>('lyric_abi_version')();
     if (abi != 1) {
       throw StateError('Unsupported engine ABI version $abi');
     }
-    final handle = lib.lookupFunction<ffi.Pointer<ffi.Void> Function(),
-        ffi.Pointer<ffi.Void> Function()>('lyric_create')();
-    if (handle == ffi.nullptr) {
-      throw StateError('lyric_create failed');
-    }
-    return LyricEngine._(lib, handle);
+    return LyricEngine._(lib, ffi.Pointer<ffi.Void>.fromAddress(address));
   }
 
   /// Returns 0 on success, otherwise an error code (see [lastError]).
@@ -84,9 +85,4 @@ class LyricEngine {
   int get durationMs => _getDurationMs(_handle);
   int get starvations => _getStarvations(_handle);
   String get lastError => _lastError(_handle).toDartString();
-
-  void dispose() {
-    _lib.lookupFunction<ffi.Void Function(ffi.Pointer<ffi.Void>),
-        void Function(ffi.Pointer<ffi.Void>)>('lyric_destroy')(_handle);
-  }
 }

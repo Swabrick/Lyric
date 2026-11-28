@@ -14,14 +14,21 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "start" -> {
+                    // Returns the address of the shared engine and starts the playback service.
+                    "engine" -> {
                         if (Build.VERSION.SDK_INT >= 33) {
                             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
                         }
-                        startForegroundService(Intent(this, PlaybackService::class.java))
+                        val handle = EngineHolder.getOrCreate()
+                        startService(Intent(this, PlaybackService::class.java))
+                        result.success(handle)
+                    }
+                    "nowPlaying" -> {
+                        EngineHolder.title = call.argument<String>("title") ?: "Lyric"
+                        EngineHolder.artist = call.argument<String>("artist") ?: ""
                         result.success(null)
                     }
-                    "stop" -> {
+                    "stopService" -> {
                         stopService(Intent(this, PlaybackService::class.java))
                         result.success(null)
                     }

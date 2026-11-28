@@ -1,0 +1,18 @@
+package com.booker.lyric
+
+/** JNI bridge to liblyric_engine.so (mobile/core/src/lyric_jni.cpp). */
+object NativeEngine {
+    init {
+        System.loadLibrary("lyric_engine")
+    }
+
+    external fun create(): Long
+    external fun play(handle: Long, path: String): Int
+    external fun pause(handle: Long)
+    external fun resume(handle: Long)
+    external fun stop(handle: Long)
+    external fun seekMs(handle: Long, positionMs: Long): Int
+    external fun state(handle: Long): Int
+    external fun positionMs(handle: Long): Long
+    external fun durationMs(handle: Long): Long
+}

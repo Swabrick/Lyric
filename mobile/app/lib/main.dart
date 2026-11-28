@@ -44,13 +44,19 @@ class _SpikeScreenState extends State<SpikeScreen> {
   void initState() {
     super.initState();
     _fileInfo = describeFile(_testFile);
+    _init();
+  }
+
+  Future<void> _init() async {
     try {
-      _engine = LyricEngine.create();
-      _message = 'Engine loaded';
+      final address = await _channel.invokeMethod<int>('engine');
+      _engine = LyricEngine.attach(address ?? 0);
+      _message = 'Engine attached';
     } catch (e) {
       _message = 'Engine failed: $e';
     }
     _poll = Timer.periodic(const Duration(milliseconds: 250), (_) => _refresh());
+    if (mounted) setState(() {});
   }
 
   void _refresh() {
@@ -67,7 +73,8 @@ class _SpikeScreenState extends State<SpikeScreen> {
   Future<void> _play() async {
     final engine = _engine;
     if (engine == null) return;
-    await _channel.invokeMethod<void>('start');
+    await _channel.invokeMethod<void>(
+        'nowPlaying', {'title': 'Test track', 'artist': 'Lyric engine spike'});
     final watch = Stopwatch()..start();
     final code = engine.play(_testFile);
     watch.stop();
@@ -80,13 +87,12 @@ class _SpikeScreenState extends State<SpikeScreen> {
 
   Future<void> _stop() async {
     _engine?.stop();
-    await _channel.invokeMethod<void>('stop');
+    await _channel.invokeMethod<void>('stopService');
   }
 
   @override
   void dispose() {
     _poll?.cancel();
-    _engine?.dispose();
     super.dispose();
   }
 

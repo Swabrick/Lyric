@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ffi' as ffi;
 
 import 'package:ffi/ffi.dart';
@@ -33,6 +34,21 @@ class LyricEngine {
         int Function(ffi.Pointer<ffi.Void>)>('lyric_get_starvations');
     _getErrorCode = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
         int Function(ffi.Pointer<ffi.Void>)>('lyric_get_error_code');
+    _libraryCount = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+        int Function(ffi.Pointer<ffi.Void>)>('lyric_library_count');
+    _scanProcessed = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+        int Function(ffi.Pointer<ffi.Void>)>('lyric_library_scan_processed');
+    _scanTotal = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+        int Function(ffi.Pointer<ffi.Void>)>('lyric_library_scan_total');
+    _scanRunning = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+        int Function(ffi.Pointer<ffi.Void>)>('lyric_library_scan_running');
+    _scanCancel = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<ffi.Void>),
+        void Function(ffi.Pointer<ffi.Void>)>('lyric_library_scan_cancel');
+    _pageJson = _lib.lookupFunction<
+        ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Int32, ffi.Int32),
+        ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, int, int)>('lyric_library_page_json');
+    _stringFree = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<Utf8>),
+        void Function(ffi.Pointer<Utf8>)>('lyric_string_free');
     _lastError = _lib.lookupFunction<
         ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>),
         ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>)>('lyric_last_error');
@@ -51,6 +67,13 @@ class LyricEngine {
   late final int Function(ffi.Pointer<ffi.Void>) _getDurationMs;
   late final int Function(ffi.Pointer<ffi.Void>) _getStarvations;
   late final int Function(ffi.Pointer<ffi.Void>) _getErrorCode;
+  late final int Function(ffi.Pointer<ffi.Void>) _libraryCount;
+  late final int Function(ffi.Pointer<ffi.Void>) _scanProcessed;
+  late final int Function(ffi.Pointer<ffi.Void>) _scanTotal;
+  late final int Function(ffi.Pointer<ffi.Void>) _scanRunning;
+  late final void Function(ffi.Pointer<ffi.Void>) _scanCancel;
+  late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, int, int) _pageJson;
+  late final void Function(ffi.Pointer<Utf8>) _stringFree;
   late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>) _lastError;
 
   // Values of lyric_get_state in lyric_c.h
@@ -101,4 +124,28 @@ class LyricEngine {
   /// 0 when there is no error; see [errOpen] and [errDecode].
   int get errorCode => _getErrorCode(_handle);
   String get lastError => _lastError(_handle).toDartString();
+
+  // ---- Library (the core's song database) ----
+
+  /// Songs in the library database, or -1 if it is not open.
+  int get libraryCount => _libraryCount(_handle);
+
+  /// Progress of the running (or last) scan: entries handled, entries listed, and whether it is running.
+  int get scanProcessed => _scanProcessed(_handle);
+  int get scanTotal => _scanTotal(_handle);
+  bool get scanRunning => _scanRunning(_handle) != 0;
+  void cancelScan() => _scanCancel(_handle);
+
+  /// One page of songs, ordered by artist, album, track number, title. Returns `{total, offset, tracks}`.
+  Map<String, Object?> libraryPage(int offset, int limit) {
+    final text = _pageJson(_handle, offset, limit);
+    if (text == ffi.nullptr) {
+      return {'total': 0, 'offset': offset, 'tracks': <Object?>[]};
+    }
+    try {
+      return jsonDecode(text.toDartString()) as Map<String, Object?>;
+    } finally {
+      _stringFree(text);
+    }
+  }
 }

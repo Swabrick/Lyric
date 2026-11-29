@@ -3,6 +3,7 @@ package com.booker.lyric
 import android.content.Context
 import android.provider.MediaStore
 import android.util.Log
+import java.io.ByteArrayOutputStream
 
 /**
  * Lists the music the phone's media index knows about (TRD 5.3: the platform enumerates, the core
@@ -58,5 +59,39 @@ object MediaScanner {
         }
         Log.i(TAG, "scan: ${songs.size} songs in ${System.currentTimeMillis() - started} ms")
         return songs
+    }
+
+    /**
+     * Lists the phone's music and hands the listing to the core, which reads the tags itself and stores the
+     * songs in the library database. Blocks: call from a background thread.
+     * Returns the counts for Dart: code, added, updated, unchanged, failed, missing, cancelled, listed, and
+     * the milliseconds spent listing and in the core.
+     */
+    fun scanIntoLibrary(context: Context, handle: Long): Map<String, Any?> {
+        val listingStart = System.currentTimeMillis()
+        val songs = scan(context)
+        val listingMs = System.currentTimeMillis() - listingStart
+
+        // Paths travel as UTF-8 bytes, each followed by a zero byte (see NativeEngine.libraryScan).
+        val packed = ByteArrayOutputStream()
+        val sizes = LongArray(songs.size)
+        val mtimes = LongArray(songs.size)
+        songs.forEachIndexed { i, song ->
+            packed.write((song["path"] as String).toByteArray(Charsets.UTF_8))
+            packed.write(0)
+            sizes[i] = song["sizeBytes"] as Long
+            mtimes[i] = song["modifiedSeconds"] as Long
+        }
+
+        val coreStart = System.currentTimeMillis()
+        val r = NativeEngine.libraryScan(handle, packed.toByteArray(), sizes, mtimes)
+        val coreMs = System.currentTimeMillis() - coreStart
+        Log.i(TAG, "library scan: code=${r[0]} added=${r[1]} updated=${r[2]} unchanged=${r[3]} failed=${r[4]} " +
+            "missing=${r[5]} cancelled=${r[6]} in $coreMs ms")
+        return mapOf(
+            "code" to r[0], "added" to r[1], "updated" to r[2], "unchanged" to r[3], "failed" to r[4],
+            "missing" to r[5], "cancelled" to r[6], "listed" to songs.size,
+            "listingMs" to listingMs, "coreMs" to coreMs
+        )
     }
 }

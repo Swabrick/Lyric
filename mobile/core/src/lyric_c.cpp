@@ -1,6 +1,8 @@
 #include "lyric_c.h"
 
 #include "Lyric/core/AudioEngine.hpp"
+#include "Lyric/core/LibraryDatabase.hpp"
+#include "library_scan.hpp"
 
 #include <sys/stat.h>
 
@@ -9,9 +11,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 struct lyric_engine {
     lyric::core::AudioEngine engine;
@@ -28,6 +33,13 @@ struct lyric_engine {
     // requested file never played. requestedPath is guarded by errorMutex.
     std::atomic<bool> playRequested{false};
     std::string requestedPath;
+
+    // The song library. Opened once, before any scan or query (lyric_library_open).
+    std::unique_ptr<lyric::core::LibraryDatabase> library;
+    std::atomic<int> scanProcessed{0};
+    std::atomic<int> scanTotal{0};
+    std::atomic<bool> scanRunning{false};
+    std::atomic<bool> scanCancel{false};
 };
 
 namespace {
@@ -262,6 +274,124 @@ const char* lyric_last_error(lyric_engine* engine) {
     }
     return copy.c_str();
 }
+
+// ---------------------------------------------------------------- library
+
+int32_t lyric_library_open(lyric_engine* engine, const char* db_path_utf8) {
+    if (engine == nullptr || db_path_utf8 == nullptr) {
+        return LYRIC_ERR_ARGUMENT;
+    }
+    try {
+        if (engine->library) {
+            return LYRIC_OK;
+        }
+        auto db = std::make_unique<lyric::core::LibraryDatabase>(db_path_utf8);
+        if (!db->isOpen()) {
+            return fail(engine, LYRIC_ERR_OPEN, "the library database could not be opened");
+        }
+        engine->library = std::move(db);
+        return LYRIC_OK;
+    } catch (const std::exception& ex) {
+        return fail(engine, LYRIC_ERR_INTERNAL, ex.what());
+    } catch (...) {
+        return fail(engine, LYRIC_ERR_INTERNAL, "unknown error");
+    }
+}
+
+int32_t lyric_library_count(lyric_engine* engine) {
+    if (engine == nullptr || !engine->library) {
+        return -1;
+    }
+    try {
+        return engine->library->trackCount();
+    } catch (...) {
+        return -1;
+    }
+}
+
+int32_t lyric_library_scan(lyric_engine* engine, const char* const* paths, const int64_t* sizes,
+                           const int64_t* mtimes, int32_t count, lyric_scan_result* out) {
+    if (engine == nullptr || out == nullptr || count < 0 ||
+        (count > 0 && (paths == nullptr || sizes == nullptr || mtimes == nullptr))) {
+        return LYRIC_ERR_ARGUMENT;
+    }
+    if (!engine->library) {
+        return fail(engine, LYRIC_ERR_OPEN, "the library is not open");
+    }
+    if (engine->scanRunning.exchange(true)) {
+        return LYRIC_ERR_BUSY;
+    }
+    int32_t code = LYRIC_OK;
+    try {
+        engine->scanCancel = false;
+        engine->scanProcessed = 0;
+        engine->scanTotal = count;
+
+        std::vector<lyric_mobile::ScanEntry> entries;
+        entries.reserve(static_cast<std::size_t>(count));
+        for (int32_t i = 0; i < count; ++i) {
+            if (paths[i] == nullptr) {
+                continue;
+            }
+            entries.push_back({paths[i], sizes[i], mtimes[i]});
+        }
+        const lyric_mobile::ScanSummary r =
+            lyric_mobile::scanEntries(*engine->library, entries, engine->scanProcessed, engine->scanCancel);
+        out->added = r.added;
+        out->updated = r.updated;
+        out->unchanged = r.unchanged;
+        out->failed = r.failed;
+        out->missing = r.missing;
+        out->cancelled = r.cancelled ? 1 : 0;
+    } catch (const std::exception& ex) {
+        code = fail(engine, LYRIC_ERR_INTERNAL, ex.what());
+    } catch (...) {
+        code = fail(engine, LYRIC_ERR_INTERNAL, "unknown error");
+    }
+    engine->scanRunning = false;
+    return code;
+}
+
+void lyric_library_scan_cancel(lyric_engine* engine) {
+    if (engine != nullptr) {
+        engine->scanCancel = true;
+    }
+}
+
+int32_t lyric_library_scan_processed(lyric_engine* engine) {
+    return engine != nullptr ? engine->scanProcessed.load() : 0;
+}
+
+int32_t lyric_library_scan_total(lyric_engine* engine) {
+    return engine != nullptr ? engine->scanTotal.load() : 0;
+}
+
+int32_t lyric_library_scan_running(lyric_engine* engine) {
+    return engine != nullptr && engine->scanRunning.load() ? 1 : 0;
+}
+
+char* lyric_library_page_json(lyric_engine* engine, int32_t offset, int32_t limit) {
+    if (engine == nullptr || !engine->library) {
+        return nullptr;
+    }
+    try {
+        const std::string json = lyric_mobile::tracksPageJson(*engine->library, offset, limit);
+        char* copy = static_cast<char*>(std::malloc(json.size() + 1));
+        if (copy == nullptr) {
+            return nullptr;
+        }
+        std::memcpy(copy, json.c_str(), json.size() + 1);
+        return copy;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void lyric_string_free(char* text) {
+    std::free(text);
+}
+
+// ---------------------------------------------------------------- sound
 
 void lyric_set_volume(lyric_engine* engine, float volume) {
     if (engine != nullptr) {

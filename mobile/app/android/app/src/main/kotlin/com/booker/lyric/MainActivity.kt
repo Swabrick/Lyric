@@ -9,6 +9,7 @@ import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
@@ -27,6 +28,8 @@ class MainActivity : FlutterActivity() {
                             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
                         }
                         val handle = EngineHolder.getOrCreate()
+                        // The library database lives in the app's private files, next to the test songs.
+                        NativeEngine.libraryOpen(handle, File(filesDir, "library.db").absolutePath.toByteArray(Charsets.UTF_8))
                         startService(Intent(this, PlaybackService::class.java))
                         result.success(handle)
                     }
@@ -69,6 +72,23 @@ class MainActivity : FlutterActivity() {
                                 try {
                                     val songs = MediaScanner.scan(appContext)
                                     runOnUiThread { result.success(songs) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("scan_failed", e.message, null) }
+                                }
+                            }
+                        }
+                    }
+                    // Reads the phone's music list and stores it in the core's library database.
+                    "libraryScan" -> {
+                        if (!hasAudioPermission()) {
+                            result.error("no_permission", "Music access has not been granted", null)
+                        } else {
+                            val appContext = applicationContext
+                            val handle = EngineHolder.getOrCreate()
+                            background.execute {
+                                try {
+                                    val summary = MediaScanner.scanIntoLibrary(appContext, handle)
+                                    runOnUiThread { result.success(summary) }
                                 } catch (e: Exception) {
                                     runOnUiThread { result.error("scan_failed", e.message, null) }
                                 }

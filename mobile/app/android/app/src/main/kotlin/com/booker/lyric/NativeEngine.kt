@@ -18,4 +18,13 @@ object NativeEngine {
     external fun durationMs(handle: Long): Long
     external fun errorCode(handle: Long): Int
     external fun lastError(handle: Long): String
+
+    /** Opens the library database. [dbPath] is the file path as UTF-8 bytes. Returns 0 or an error code. */
+    external fun libraryOpen(handle: Long, dbPath: ByteArray): Int
+
+    /**
+     * Scans a file listing into the library (blocks; call off the main thread). [packedPaths] holds every
+     * path as UTF-8 followed by one zero byte. Returns [code, added, updated, unchanged, failed, missing, cancelled].
+     */
+    external fun libraryScan(handle: Long, packedPaths: ByteArray, sizes: LongArray, mtimes: LongArray): IntArray
 }

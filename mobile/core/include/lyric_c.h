@@ -32,7 +32,9 @@ enum {
     /* The file opened but could not be decoded (damaged, empty or an unsupported format).
        Never returned by a call: it is reported later, through LYRIC_STATE_ERROR
        and lyric_get_error_code, because the engine opens the file on another thread. */
-    LYRIC_ERR_DECODE = 6
+    LYRIC_ERR_DECODE = 6,
+    /* A library scan is already running. */
+    LYRIC_ERR_BUSY = 7
 };
 
 /* States returned by lyric_get_state. */
@@ -76,6 +78,41 @@ LYRIC_API int32_t lyric_get_error_code(lyric_engine* engine);
 /* Text of the last error for this engine, empty if none. The pointer stays valid
    until the next call to this function on the same thread. */
 LYRIC_API const char* lyric_last_error(lyric_engine* engine);
+
+/* ---- Library (the core's SQLite database of songs) ---- */
+
+/* Opens (or creates) the library database file. Call once, before any other library call, from the thread
+   that created the engine. Calling it again returns LYRIC_OK. */
+LYRIC_API int32_t lyric_library_open(lyric_engine* engine, const char* db_path_utf8);
+
+/* Number of songs in the library, or -1 if the library is not open. */
+LYRIC_API int32_t lyric_library_count(lyric_engine* engine);
+
+typedef struct lyric_scan_result {
+    int32_t added;
+    int32_t updated;
+    int32_t unchanged;
+    int32_t failed;    /* listed but not readable as media */
+    int32_t missing;   /* in the library but not in this listing; NOTHING is deleted */
+    int32_t cancelled; /* 1 if stopped early */
+} lyric_scan_result;
+
+/* Brings the library up to date from a listing of files: paths[i] (UTF-8), sizes[i], mtimes[i]. New files are
+   added, changed ones re-read, unchanged ones skipped. Blocks until done: call from a worker thread. Returns
+   LYRIC_ERR_BUSY if a scan is already running. */
+LYRIC_API int32_t lyric_library_scan(lyric_engine* engine, const char* const* paths, const int64_t* sizes,
+                                     const int64_t* mtimes, int32_t count, lyric_scan_result* out);
+LYRIC_API void lyric_library_scan_cancel(lyric_engine* engine);
+/* Progress of the running (or last) scan; safe to call from any thread. */
+LYRIC_API int32_t lyric_library_scan_processed(lyric_engine* engine);
+LYRIC_API int32_t lyric_library_scan_total(lyric_engine* engine);
+LYRIC_API int32_t lyric_library_scan_running(lyric_engine* engine); /* 1 while a scan runs */
+
+/* A page of songs as JSON text: {"total":N,"offset":O,"tracks":[{id,path,title,artist,album,albumArtist,genre,
+   year,trackNumber,durationMs,playCount,liked},...]}. Ordered by artist, album, track number, title.
+   NULL on error. Free the result with lyric_string_free. */
+LYRIC_API char* lyric_library_page_json(lyric_engine* engine, int32_t offset, int32_t limit);
+LYRIC_API void lyric_string_free(char* text);
 
 #ifdef __cplusplus
 }

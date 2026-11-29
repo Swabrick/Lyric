@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'engine/file_probe.dart';
 import 'engine/lyric_engine.dart';
+import 'library/core_library_screen.dart';
 import 'library/library_test_screen.dart';
 
 const _dir = '/data/data/com.booker.lyric/files';
@@ -170,6 +171,15 @@ class _SpikeScreenState extends State<SpikeScreen> {
                         builder: (_) => LibraryTestScreen(engine: engine),
                       )),
               child: const Text('Library test'),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.tonal(
+              onPressed: engine == null
+                  ? null
+                  : () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => CoreLibraryScreen(engine: engine),
+                      )),
+              child: const Text('Core library test'),
             ),
           ],
         ),

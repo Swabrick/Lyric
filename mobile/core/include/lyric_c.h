@@ -29,9 +29,9 @@ enum {
     /* The file is missing, is not a regular file or cannot be read.
        Returned by lyric_play_uri at once. */
     LYRIC_ERR_OPEN = 5,
-    /* The file opened but could not be decoded (damaged, empty or an unsupported format).
-       Never returned by a call: it is reported later, through LYRIC_STATE_ERROR
-       and lyric_get_error_code, because the engine opens the file on another thread. */
+    /* The file exists but cannot be decoded (damaged, empty or an unsupported format).
+       lyric_play_uri and lyric_play_library test-decode the file first and return this at once, so the
+       current song keeps playing. If decoding fails only later, it is reported through LYRIC_STATE_ERROR. */
     LYRIC_ERR_DECODE = 6,
     /* A library scan is already running. */
     LYRIC_ERR_BUSY = 7
@@ -56,9 +56,10 @@ LYRIC_API void lyric_destroy(lyric_engine* engine);
 
 /* Plays the file now (starts the engine if needed). path is UTF-8.
    Returns LYRIC_OK when the request was accepted. That does NOT mean the file
-   could be decoded: poll lyric_get_state for LYRIC_STATE_ERROR. A missing or
-   unreadable file is refused at once with LYRIC_ERR_OPEN and the current song,
-   if any, keeps playing. */
+   could be decoded to the end: poll lyric_get_state for LYRIC_STATE_ERROR. A missing or
+   unreadable file is refused at once with LYRIC_ERR_OPEN, and a file that does not decode with
+   LYRIC_ERR_DECODE; either way the current song, if any, keeps playing. Replaces the whole queue:
+   it plays a context of one song. */
 LYRIC_API int32_t lyric_play_uri(lyric_engine* engine, const char* path_utf8);
 LYRIC_API void lyric_pause(lyric_engine* engine);
 LYRIC_API void lyric_resume(lyric_engine* engine);
@@ -78,6 +79,25 @@ LYRIC_API int32_t lyric_get_error_code(lyric_engine* engine);
 /* Text of the last error for this engine, empty if none. The pointer stays valid
    until the next call to this function on the same thread. */
 LYRIC_API const char* lyric_last_error(lyric_engine* engine);
+
+/* ---- Queue ---- */
+
+/* Plays the library, in library order, starting at the song with this path; every following song queues up
+   behind it and plays gaplessly. Needs the library to be open. A file that cannot be opened is refused at once
+   with LYRIC_ERR_OPEN and the current song keeps playing. lyric_play_uri plays a context of one song. */
+LYRIC_API int32_t lyric_play_library(lyric_engine* engine, const char* start_path_utf8);
+
+/* Ends the current song and starts the next one in the context. LYRIC_ERR_START if nothing is playing. */
+LYRIC_API int32_t lyric_next(lyric_engine* engine);
+
+/* More than 3 s into a song, or on the first song: restarts the song. Otherwise plays the previous song. */
+LYRIC_API int32_t lyric_previous(lyric_engine* engine);
+
+/* The song that is audible now as JSON text: {"path","id","title","artist","album","durationMs","queueIndex",
+   "queueCount"}, or "{}" when nothing is playing. Tags come from the library; a song that is not in it gets
+   its file name as the title. queueIndex is -1 if the song is not in the context. NULL on error.
+   Free the result with lyric_string_free. */
+LYRIC_API char* lyric_current_track_json(lyric_engine* engine);
 
 /* ---- Library (the core's SQLite database of songs) ---- */
 

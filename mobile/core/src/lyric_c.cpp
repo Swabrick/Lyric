@@ -1,5 +1,6 @@
 #include "lyric_c.h"
 
+#include "Lyric/core/AudioDecoder.hpp"
 #include "Lyric/core/AudioEngine.hpp"
 #include "Lyric/core/LibraryDatabase.hpp"
 #include "library_scan.hpp"
@@ -15,7 +16,9 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct lyric_engine {
@@ -28,11 +31,41 @@ struct lyric_engine {
     std::atomic<int32_t> errorCode{0};
 
     // The engine opens a file on another thread, so a bad file is only noticed later. A request is "waiting"
-    // from lyric_play_uri until the requested file becomes the audible track (the snapshot's trackPath is
-    // that path). If the engine finishes while the audible track is still some other file (or none), the
-    // requested file never played. requestedPath is guarded by errorMutex.
+    // from a play call until a song of the requested context becomes audible (the snapshot's trackPath is one
+    // of the context's paths). If the engine finishes while none ever was, nothing played.
     std::atomic<bool> playRequested{false};
-    std::string requestedPath;
+
+    // The context being played, in play order: one song for lyric_play_uri, the library from a chosen song
+    // for lyric_play_library. Next and previous are found by looking up the audible song in it.
+    std::mutex contextMutex;
+    std::vector<std::string> context;
+    std::unordered_map<std::string, int> contextIndex;
+
+    void setContext(std::vector<std::string> paths) {
+        std::lock_guard<std::mutex> lock(contextMutex);
+        contextIndex.clear();
+        contextIndex.reserve(paths.size());
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            contextIndex.emplace(paths[i], static_cast<int>(i));
+        }
+        context = std::move(paths);
+    }
+    int indexOf(const std::string& path) {
+        std::lock_guard<std::mutex> lock(contextMutex);
+        const auto it = contextIndex.find(path);
+        return it == contextIndex.end() ? -1 : it->second;
+    }
+    int contextSize() {
+        std::lock_guard<std::mutex> lock(contextMutex);
+        return static_cast<int>(context.size());
+    }
+    std::vector<std::string> contextFrom(std::size_t start) {
+        std::lock_guard<std::mutex> lock(contextMutex);
+        if (start >= context.size()) {
+            return {};
+        }
+        return std::vector<std::string>(context.begin() + static_cast<std::ptrdiff_t>(start), context.end());
+    }
 
     // The song library. Opened once, before any scan or query (lyric_library_open).
     std::unique_ptr<lyric::core::LibraryDatabase> library;
@@ -65,6 +98,30 @@ int32_t fail(lyric_engine* e, int32_t code, const std::string& message) {
     return code;
 }
 
+// A malloc'd copy of the text, for the caller to release with lyric_string_free.
+char* copyToMalloc(const std::string& text) {
+    char* copy = static_cast<char*>(std::malloc(text.size() + 1));
+    if (copy != nullptr) {
+        std::memcpy(copy, text.c_str(), text.size() + 1);
+    }
+    return copy;
+}
+
+// True if the engine's own decoder can open the file and produce audio from it. This is the same code that
+// playback uses, so a file that passes here will start; one that fails would have been skipped by the engine.
+// It stops after the first block of samples, so it costs a file open and one packet, not a whole decode.
+bool canDecode(const std::string& path) {
+    lyric::core::AudioDecoder decoder;
+    lyric::core::AudioDecoder::StreamInfo info;
+    bool gotSamples = false;
+    const bool opened = decoder.decode(
+        path, info, [&gotSamples](const float*, int sampleCount) { gotSamples = gotSamples || sampleCount > 0; },
+        [&gotSamples] { return !gotSamples; });
+    return opened && gotSamples;
+}
+
+constexpr const char* kCannotDecode = "this file could not be played (damaged or not a supported format)";
+
 // Empty when a plain file path can be opened for reading, otherwise the reason it cannot.
 // Addresses with a scheme ("content://...") are opened through the stream registry, not checked here.
 std::string checkReadable(const char* path) {
@@ -95,13 +152,13 @@ int32_t currentState(lyric_engine* engine) {
         case TransportSnapshot::State::Playing: return LYRIC_STATE_PLAYING;
         case TransportSnapshot::State::Paused: return LYRIC_STATE_PAUSED;
         case TransportSnapshot::State::Finished: {
-            std::lock_guard<std::mutex> lock(engine->errorMutex);
-            const bool neverPlayed = engine->playRequested.load() && snap.trackPath != engine->requestedPath;
+            const bool neverPlayed = engine->playRequested.load() && engine->indexOf(snap.trackPath) < 0;
             if (!neverPlayed) {
                 return LYRIC_STATE_FINISHED;
             }
+            std::lock_guard<std::mutex> lock(engine->errorMutex);
             if (engine->errorCode.load() == 0) {
-                engine->lastError = "this file could not be played (damaged or not a supported format)";
+                engine->lastError = kCannotDecode;
                 engine->errorCode = LYRIC_ERR_DECODE;
             }
             return LYRIC_STATE_ERROR;
@@ -154,11 +211,12 @@ int32_t lyric_play_uri(lyric_engine* engine, const char* path_utf8) {
             return fail(engine, LYRIC_ERR_OPEN, problem);  // the current song, if any, keeps playing
         }
 
-        {
-            std::lock_guard<std::mutex> lock(engine->errorMutex);
-            engine->requestedPath = path_utf8;
+        if (!canDecode(path_utf8)) {
+            return fail(engine, LYRIC_ERR_DECODE, kCannotDecode);  // the current song, if any, keeps playing
         }
-        if (!engine->engine.playNow(path_utf8)) {
+
+        engine->setContext({path_utf8});
+        if (!engine->engine.playOrder({path_utf8})) {
             return fail(engine, LYRIC_ERR_START, "playback could not start");
         }
         engine->playRequested = true;
@@ -275,6 +333,111 @@ const char* lyric_last_error(lyric_engine* engine) {
     return copy.c_str();
 }
 
+// ---------------------------------------------------------------- queue
+
+int32_t lyric_play_library(lyric_engine* engine, const char* start_path_utf8) {
+    if (engine == nullptr || start_path_utf8 == nullptr) {
+        return LYRIC_ERR_ARGUMENT;
+    }
+    if (!engine->prepared) {
+        return fail(engine, LYRIC_ERR_PREPARE, "engine is not prepared");
+    }
+    if (!engine->library) {
+        return fail(engine, LYRIC_ERR_OPEN, "the library is not open");
+    }
+    try {
+        clearError(engine);
+        engine->playRequested = false;
+
+        const std::string problem = checkReadable(start_path_utf8);
+        if (!problem.empty()) {
+            return fail(engine, LYRIC_ERR_OPEN, problem);  // the current song, if any, keeps playing
+        }
+
+        if (!canDecode(start_path_utf8)) {
+            return fail(engine, LYRIC_ERR_DECODE, kCannotDecode);  // the current song, if any, keeps playing
+        }
+
+        const auto tracks = engine->library->allTracks(1000000, 0);
+        std::vector<std::string> paths;
+        paths.reserve(tracks.size());
+        std::size_t start = tracks.size();
+        for (std::size_t i = 0; i < tracks.size(); ++i) {
+            paths.push_back(tracks[i].path);
+            if (start == tracks.size() && tracks[i].path == start_path_utf8) {
+                start = i;
+            }
+        }
+        if (start == tracks.size()) {
+            return fail(engine, LYRIC_ERR_ARGUMENT, "that song is not in the library");
+        }
+
+        std::vector<std::string> order(paths.begin() + static_cast<std::ptrdiff_t>(start), paths.end());
+        engine->setContext(std::move(paths));
+        if (!engine->engine.playOrder(order)) {
+            return fail(engine, LYRIC_ERR_START, "playback could not start");
+        }
+        engine->playRequested = true;
+        return LYRIC_OK;
+    } catch (const std::exception& ex) {
+        return fail(engine, LYRIC_ERR_INTERNAL, ex.what());
+    } catch (...) {
+        return fail(engine, LYRIC_ERR_INTERNAL, "unknown error");
+    }
+}
+
+int32_t lyric_next(lyric_engine* engine) {
+    if (engine == nullptr) {
+        return LYRIC_ERR_ARGUMENT;
+    }
+    try {
+        return engine->engine.skipToNext() ? LYRIC_OK : fail(engine, LYRIC_ERR_START, "nothing is playing");
+    } catch (...) {
+        return LYRIC_ERR_INTERNAL;
+    }
+}
+
+int32_t lyric_previous(lyric_engine* engine) {
+    if (engine == nullptr) {
+        return LYRIC_ERR_ARGUMENT;
+    }
+    try {
+        const TransportSnapshot snap = engine->engine.snapshot();
+        const int index = engine->indexOf(snap.trackPath);
+        if (!engine->engine.isRunning()) {
+            // Playback has finished: play the last song again, together with everything after it.
+            const auto order = engine->contextFrom(index < 0 ? 0 : static_cast<std::size_t>(index));
+            return !order.empty() && engine->engine.playOrder(order) ? LYRIC_OK
+                                                                      : fail(engine, LYRIC_ERR_START, "nothing to play");
+        }
+        if (index <= 0 || snap.positionSeconds > 3.0) {
+            return engine->engine.seek(0.0) ? LYRIC_OK : fail(engine, LYRIC_ERR_START, "nothing is playing");
+        }
+        const auto order = engine->contextFrom(static_cast<std::size_t>(index - 1));
+        return engine->engine.playOrder(order) ? LYRIC_OK : fail(engine, LYRIC_ERR_START, "playback could not start");
+    } catch (...) {
+        return LYRIC_ERR_INTERNAL;
+    }
+}
+
+char* lyric_current_track_json(lyric_engine* engine) {
+    if (engine == nullptr) {
+        return nullptr;
+    }
+    try {
+        const TransportSnapshot snap = engine->engine.snapshot();
+        std::optional<lyric::core::LibraryTrack> track;
+        if (!snap.trackPath.empty() && engine->library) {
+            track = engine->library->track(snap.trackPath);
+        }
+        const int index = snap.trackPath.empty() ? -1 : engine->indexOf(snap.trackPath);
+        return copyToMalloc(lyric_mobile::currentTrackJson(snap.trackPath, track, snap.durationSeconds, index,
+                                                           engine->contextSize()));
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 // ---------------------------------------------------------------- library
 
 int32_t lyric_library_open(lyric_engine* engine, const char* db_path_utf8) {
@@ -375,13 +538,7 @@ char* lyric_library_page_json(lyric_engine* engine, int32_t offset, int32_t limi
         return nullptr;
     }
     try {
-        const std::string json = lyric_mobile::tracksPageJson(*engine->library, offset, limit);
-        char* copy = static_cast<char*>(std::malloc(json.size() + 1));
-        if (copy == nullptr) {
-            return nullptr;
-        }
-        std::memcpy(copy, json.c_str(), json.size() + 1);
-        return copy;
+        return copyToMalloc(lyric_mobile::tracksPageJson(*engine->library, offset, limit));
     } catch (...) {
         return nullptr;
     }

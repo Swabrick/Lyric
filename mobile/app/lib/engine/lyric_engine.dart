@@ -34,6 +34,14 @@ class LyricEngine {
         int Function(ffi.Pointer<ffi.Void>)>('lyric_get_starvations');
     _getErrorCode = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
         int Function(ffi.Pointer<ffi.Void>)>('lyric_get_error_code');
+    _playLibrary = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>),
+        int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>)>('lyric_play_library');
+    _next = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+        int Function(ffi.Pointer<ffi.Void>)>('lyric_next');
+    _previous = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+        int Function(ffi.Pointer<ffi.Void>)>('lyric_previous');
+    _currentTrackJson = _lib.lookupFunction<ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>),
+        ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>)>('lyric_current_track_json');
     _libraryCount = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
         int Function(ffi.Pointer<ffi.Void>)>('lyric_library_count');
     _scanProcessed = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
@@ -67,6 +75,10 @@ class LyricEngine {
   late final int Function(ffi.Pointer<ffi.Void>) _getDurationMs;
   late final int Function(ffi.Pointer<ffi.Void>) _getStarvations;
   late final int Function(ffi.Pointer<ffi.Void>) _getErrorCode;
+  late final int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) _playLibrary;
+  late final int Function(ffi.Pointer<ffi.Void>) _next;
+  late final int Function(ffi.Pointer<ffi.Void>) _previous;
+  late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>) _currentTrackJson;
   late final int Function(ffi.Pointer<ffi.Void>) _libraryCount;
   late final int Function(ffi.Pointer<ffi.Void>) _scanProcessed;
   late final int Function(ffi.Pointer<ffi.Void>) _scanTotal;
@@ -124,6 +136,36 @@ class LyricEngine {
   /// 0 when there is no error; see [errOpen] and [errDecode].
   int get errorCode => _getErrorCode(_handle);
   String get lastError => _lastError(_handle).toDartString();
+
+  // ---- Queue ----
+
+  /// Plays the library in library order from the song with this path; the songs after it follow gaplessly.
+  /// Returns 0 or an error code (5: the file cannot be opened, the current song keeps playing).
+  int playLibrary(String startPath) {
+    final path = startPath.toNativeUtf8();
+    try {
+      return _playLibrary(_handle, path);
+    } finally {
+      malloc.free(path);
+    }
+  }
+
+  /// Ends the current song and starts the next one.
+  int next() => _next(_handle);
+
+  /// After 3 s into a song: restarts it. Otherwise: the previous song.
+  int previous() => _previous(_handle);
+
+  /// The audible song: `{path, id, title, artist, album, durationMs, queueIndex, queueCount}`, or `{}`.
+  Map<String, Object?> currentTrack() {
+    final text = _currentTrackJson(_handle);
+    if (text == ffi.nullptr) return const {};
+    try {
+      return jsonDecode(text.toDartString()) as Map<String, Object?>;
+    } finally {
+      _stringFree(text);
+    }
+  }
 
   // ---- Library (the core's song database) ----
 

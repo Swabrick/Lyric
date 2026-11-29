@@ -6,8 +6,6 @@ import 'package:flutter/services.dart';
 import '../engine/lyric_engine.dart';
 import 'device_library.dart';
 
-const _channel = MethodChannel('com.booker.lyric/playback');
-
 /// One song as the core's library database stores it.
 class CoreSong {
   const CoreSong({
@@ -68,7 +66,8 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
   int _listed = 0;
   String _result = '';
 
-  CoreSong? _current;
+  // The audible song as the core reports it (follows the queue by itself).
+  Map<String, Object?> _track = const {};
   Timer? _poll;
   int _state = 0;
   int _positionMs = 0;
@@ -145,6 +144,7 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
       _coreRunning = engine.scanRunning;
       _processed = engine.scanProcessed;
       _listed = engine.scanTotal;
+      _track = engine.currentTrack();
     });
     if (state == LyricEngine.stateError) {
       if (!_errorShown) {
@@ -174,17 +174,15 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
     return _rows[index];
   }
 
-  Future<void> _play(CoreSong song) async {
+  void _play(CoreSong song) {
     final engine = widget.engine;
     _errorShown = false;
-    final code = engine.play(song.path);
+    // Plays the whole library from this song: the songs after it follow, gaplessly.
+    final code = engine.playLibrary(song.path);
     if (code != 0) {
+      // Refused at once (for example the file is gone). The song that was playing keeps playing.
       _message('Could not open "${song.title}": ${engine.lastError}');
-      return;
     }
-    await _channel.invokeMethod<void>('nowPlaying', {'title': song.title, 'artist': song.displayArtist});
-    if (!mounted) return;
-    setState(() => _current = song);
   }
 
   void _message(String text) {
@@ -192,6 +190,15 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// "Artist · 0:42 / 3:10 · song 5 of 1294"
+  String _nowPlayingLine() {
+    final artist = ((_track['artist'] as String?) ?? '').isEmpty ? 'Unknown artist' : _track['artist'] as String;
+    final index = (_track['queueIndex'] as num?)?.toInt() ?? -1;
+    final count = (_track['queueCount'] as num?)?.toInt() ?? 0;
+    final place = index >= 0 ? ' · song ${index + 1} of $count' : '';
+    return '$artist · ${_clock(_positionMs)} / ${_clock(_durationMs)}$place';
   }
 
   static String _clock(int ms) {
@@ -202,7 +209,8 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final access = _access;
-    final current = _current;
+    final trackPath = (_track['path'] as String?) ?? '';
+    final hasTrack = trackPath.isNotEmpty;
     final playing = _state == LyricEngine.statePlaying;
     final progress = _listed > 0 ? (_processed / _listed).clamp(0.0, 1.0) : null;
     return Scaffold(
@@ -259,7 +267,7 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
                 final song = _rowAt(index);
                 if (song == null) return const SizedBox.shrink();
                 return ListTile(
-                  selected: current?.id == song.id,
+                  selected: hasTrack && trackPath == song.path,
                   title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: Text(
                     '${song.displayArtist} · ${song.displayAlbum}',
@@ -272,7 +280,7 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
               },
             ),
           ),
-          if (current != null)
+          if (hasTrack)
             Material(
               color: Theme.of(context).colorScheme.surfaceContainerHigh,
               child: Column(
@@ -282,12 +290,20 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
                     value: _durationMs > 0 ? (_positionMs / _durationMs).clamp(0.0, 1.0) : null,
                   ),
                   ListTile(
-                    title: Text(current.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    subtitle: Text('${_clock(_positionMs)} / ${_clock(_durationMs)}'),
-                    trailing: IconButton(
-                      icon: Icon(playing ? Icons.pause : Icons.play_arrow),
-                      onPressed: playing ? widget.engine.pause : widget.engine.resume,
+                    title: Text(
+                      (_track['title'] as String?) ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
+                    subtitle: Text(_nowPlayingLine()),
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(icon: const Icon(Icons.skip_previous), onPressed: widget.engine.previous),
+                      IconButton(
+                        icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                        onPressed: playing ? widget.engine.pause : widget.engine.resume,
+                      ),
+                      IconButton(icon: const Icon(Icons.skip_next), onPressed: widget.engine.next),
+                    ]),
                   ),
                 ],
               ),

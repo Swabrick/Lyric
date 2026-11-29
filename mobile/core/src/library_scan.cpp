@@ -33,6 +33,17 @@ void appendJsonString(std::string& out, const std::string& s) {
     out += '"';
 }
 
+// "/a/b/Song.mp3" -> "Song"
+std::string fileStem(const std::string& path) {
+    const std::size_t slash = path.find_last_of('/');
+    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    const std::size_t dot = name.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) {
+        name.resize(dot);
+    }
+    return name;
+}
+
 }  // namespace
 
 ScanSummary scanEntries(lyric::core::LibraryDatabase& db, const std::vector<ScanEntry>& entries,
@@ -119,6 +130,27 @@ std::string tracksPageJson(const lyric::core::LibraryDatabase& db, int offset, i
         out += std::string(",\"liked\":") + (t.liked ? "true" : "false") + "}";
     }
     out += "]}";
+    return out;
+}
+
+std::string currentTrackJson(const std::string& path, const std::optional<lyric::core::LibraryTrack>& track,
+                             double audibleDurationSeconds, int queueIndex, int queueCount) {
+    if (path.empty()) {
+        return "{}";
+    }
+    const double seconds = audibleDurationSeconds > 0.0 ? audibleDurationSeconds : (track ? track->durationSeconds : 0.0);
+    std::string out = "{\"path\":";
+    appendJsonString(out, path);
+    out += ",\"id\":" + std::to_string(track ? track->id : 0);
+    out += ",\"title\":";
+    appendJsonString(out, track && !track->title.empty() ? track->title : fileStem(path));
+    out += ",\"artist\":";
+    appendJsonString(out, track ? track->artist : std::string());
+    out += ",\"album\":";
+    appendJsonString(out, track ? track->album : std::string());
+    out += ",\"durationMs\":" + std::to_string(static_cast<std::int64_t>(seconds * 1000.0));
+    out += ",\"queueIndex\":" + std::to_string(queueIndex);
+    out += ",\"queueCount\":" + std::to_string(queueCount) + "}";
     return out;
 }
 

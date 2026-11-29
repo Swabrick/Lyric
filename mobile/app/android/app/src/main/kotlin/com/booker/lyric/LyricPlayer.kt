@@ -10,6 +10,8 @@ import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import org.json.JSONException
+import org.json.JSONObject
 
 /**
  * Adapts the Lyric engine to Media3's Player interface, which is what gives us the
@@ -24,6 +26,26 @@ class LyricPlayer(looper: Looper) : SimpleBasePlayer(looper) {
 
     // One exception object for the whole time an error stands, so Media3 reports it once, not every second.
     private var shownError: PlaybackException? = null
+
+    private class TrackInfo(val path: String, val title: String, val artist: String, val album: String)
+
+    // The core's answer is parsed only when it changes (a new song), not on every poll.
+    private var lastTrackJson = ""
+    private var lastTrack = TrackInfo("", "", "", "")
+
+    private fun currentTrack(handle: Long): TrackInfo {
+        val json = String(NativeEngine.currentTrack(handle), Charsets.UTF_8)
+        if (json != lastTrackJson) {
+            lastTrackJson = json
+            lastTrack = try {
+                val o = JSONObject(json)
+                TrackInfo(o.optString("path"), o.optString("title"), o.optString("artist"), o.optString("album"))
+            } catch (e: JSONException) {
+                TrackInfo("", "", "", "")
+            }
+        }
+        return lastTrack
+    }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -83,11 +105,15 @@ class LyricPlayer(looper: Looper) : SimpleBasePlayer(looper) {
         }
 
         if (durationMs > 0) {
+            // Title, artist and album come from the core, so they follow the queue by themselves. A song that
+            // is not in the library falls back to what the app last told us (EngineHolder).
+            val track = currentTrack(h)
             val metadata = MediaMetadata.Builder()
-                .setTitle(EngineHolder.title)
-                .setArtist(EngineHolder.artist)
+                .setTitle(track.title.ifEmpty { EngineHolder.title })
+                .setArtist(track.artist.ifEmpty { EngineHolder.artist })
+                .setAlbumTitle(track.album.takeIf { it.isNotEmpty() })
                 .build()
-            val item = SimpleBasePlayer.MediaItemData.Builder("current")
+            val item = SimpleBasePlayer.MediaItemData.Builder(track.path.ifEmpty { "current" })
                 .setDurationUs(durationMs * 1000L)
                 .setMediaMetadata(metadata)
                 .build()

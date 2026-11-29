@@ -19,6 +19,15 @@ object NativeEngine {
     external fun errorCode(handle: Long): Int
     external fun lastError(handle: Long): String
 
+    /** Ends the current song and starts the next one in the queue. */
+    external fun next(handle: Long): Int
+
+    /** Restarts the song after 3 s, otherwise plays the previous one. */
+    external fun previous(handle: Long): Int
+
+    /** The audible song as UTF-8 JSON: path, id, title, artist, album, durationMs, queueIndex, queueCount. */
+    external fun currentTrack(handle: Long): ByteArray
+
     /** Opens the library database. [dbPath] is the file path as UTF-8 bytes. Returns 0 or an error code. */
     external fun libraryOpen(handle: Long, dbPath: ByteArray): Int
 

@@ -79,6 +79,27 @@ JNIEXPORT jstring JNICALL Java_com_booker_lyric_NativeEngine_lastError(JNIEnv* e
     return env->NewStringUTF(lyric_last_error(eng(handle)));
 }
 
+JNIEXPORT jint JNICALL Java_com_booker_lyric_NativeEngine_next(JNIEnv*, jobject, jlong handle) {
+    return lyric_next(eng(handle));
+}
+
+JNIEXPORT jint JNICALL Java_com_booker_lyric_NativeEngine_previous(JNIEnv*, jobject, jlong handle) {
+    return lyric_previous(eng(handle));
+}
+
+// The audible song as UTF-8 JSON bytes (titles can hold emoji, which jstring cannot carry safely).
+JNIEXPORT jbyteArray JNICALL Java_com_booker_lyric_NativeEngine_currentTrack(JNIEnv* env, jobject, jlong handle) {
+    char* text = lyric_current_track_json(eng(handle));
+    const char* data = text != nullptr ? text : "{}";
+    const jsize length = static_cast<jsize>(std::strlen(data));
+    jbyteArray out = env->NewByteArray(length);
+    if (out != nullptr) {
+        env->SetByteArrayRegion(out, 0, length, reinterpret_cast<const jbyte*>(data));
+    }
+    lyric_string_free(text);
+    return out;
+}
+
 // Paths cross JNI as UTF-8 byte arrays, never as jstring: GetStringUTFChars gives "modified UTF-8", which writes
 // an emoji (common in file names) as two 3-byte halves, so the path would not match the real file.
 JNIEXPORT jint JNICALL Java_com_booker_lyric_NativeEngine_libraryOpen(JNIEnv* env, jobject, jlong handle,

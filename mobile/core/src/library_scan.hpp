@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,5 +37,9 @@ ScanSummary scanEntries(lyric::core::LibraryDatabase& db, const std::vector<Scan
 
 /// {"total":N,"offset":O,"tracks":[{...},...]} with songs ordered by artist, album, track number, title.
 std::string tracksPageJson(const lyric::core::LibraryDatabase& db, int offset, int limit);
+
+/// The audible song as JSON (see lyric_current_track_json). `track` is its library row, if it has one.
+std::string currentTrackJson(const std::string& path, const std::optional<lyric::core::LibraryTrack>& track,
+                             double audibleDurationSeconds, int queueIndex, int queueCount);
 
 }  // namespace lyric_mobile

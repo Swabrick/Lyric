@@ -151,38 +151,53 @@ std::vector<TrackRecord> ShuffleDatabase::allTracks() {
 namespace {
 
 bool saveDeck(sqlite3* db, const char* tableName, const std::vector<std::int64_t>& trackIds) {
-    char* errorMessage = nullptr;
-
-    const std::string deleteSql = std::string("DELETE FROM ") + tableName + ";";
-    if (sqlite3_exec(db, deleteSql.c_str(), nullptr, nullptr, &errorMessage) != SQLITE_OK) {
-        std::cerr << "ShuffleDatabase: saveDeck delete failed: " << (errorMessage ? errorMessage : "unknown") << "\n";
-        sqlite3_free(errorMessage);
-        return false;
-    }
-
+    // Replacing a deck is ONE atomic step, delete included: if anything fails (or the process dies) part way, the
+    // old deck is exactly as it was. Deleting first in its own auto-committed statement would leave an empty
+    // deck behind, which is the one thing this database exists to prevent.
+    //
+    // A SAVEPOINT rather than BEGIN: with no transaction open it is a transaction of its own, and when the caller
+    // already has one open (a scan that saves several things together) it nests inside it. BEGIN would fail there.
     const std::string insertSql = std::string("INSERT INTO ") + tableName + " (position, track_id) VALUES (?1, ?2);";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db, insertSql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
         std::cerr << "ShuffleDatabase: saveDeck prepare failed: " << sqlite3_errmsg(db) << "\n";
+        return false;  // nothing has been touched yet
+    }
+
+    char* errorMessage = nullptr;
+    if (sqlite3_exec(db, "SAVEPOINT save_deck;", nullptr, nullptr, &errorMessage) != SQLITE_OK) {
+        std::cerr << "ShuffleDatabase: saveDeck begin failed: " << (errorMessage ? errorMessage : "unknown") << "\n";
+        sqlite3_free(errorMessage);
+        sqlite3_finalize(stmt);
         return false;
     }
 
-    sqlite3_exec(db, "BEGIN TRANSACTION;", nullptr, nullptr, nullptr);
+    const std::string deleteSql = std::string("DELETE FROM ") + tableName + ";";
+    bool ok = sqlite3_exec(db, deleteSql.c_str(), nullptr, nullptr, &errorMessage) == SQLITE_OK;
+    if (!ok) {
+        std::cerr << "ShuffleDatabase: saveDeck delete failed: " << (errorMessage ? errorMessage : "unknown") << "\n";
+        sqlite3_free(errorMessage);
+    }
 
-    bool ok = true;
-    for (std::size_t i = 0; i < trackIds.size(); ++i) {
+    for (std::size_t i = 0; ok && i < trackIds.size(); ++i) {
         sqlite3_reset(stmt);
         sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(i));
         sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(trackIds[i]));
         if (sqlite3_step(stmt) != SQLITE_DONE) {
             std::cerr << "ShuffleDatabase: saveDeck insert failed: " << sqlite3_errmsg(db) << "\n";
             ok = false;
-            break;
         }
     }
-
     sqlite3_finalize(stmt);
-    sqlite3_exec(db, ok ? "COMMIT;" : "ROLLBACK;", nullptr, nullptr, nullptr);
+
+    if (ok && sqlite3_exec(db, "RELEASE save_deck;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        std::cerr << "ShuffleDatabase: saveDeck commit failed: " << sqlite3_errmsg(db) << "\n";
+        ok = false;
+    }
+    if (!ok) {
+        sqlite3_exec(db, "ROLLBACK TO save_deck;", nullptr, nullptr, nullptr);  // undo this save only
+        sqlite3_exec(db, "RELEASE save_deck;", nullptr, nullptr, nullptr);
+    }
     return ok;
 }
 

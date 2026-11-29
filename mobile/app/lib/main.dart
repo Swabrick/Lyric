@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'engine/file_probe.dart';
 import 'engine/lyric_engine.dart';
+import 'library/library_test_screen.dart';
 
 const _dir = '/data/data/com.booker.lyric/files';
 const _goodFile = '$_dir/long.mp3';
@@ -161,6 +162,15 @@ class _SpikeScreenState extends State<SpikeScreen> {
                   onPressed: engine == null ? null : () => _play(_corruptFile, 'Corrupt file'),
                   child: const Text('Play corrupt file')),
             ]),
+            const SizedBox(height: 24),
+            FilledButton.tonal(
+              onPressed: engine == null
+                  ? null
+                  : () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => LibraryTestScreen(engine: engine),
+                      )),
+              child: const Text('Library test'),
+            ),
           ],
         ),
       ),

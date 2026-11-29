@@ -2,12 +2,19 @@ package com.booker.lyric
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
+
+    private val background = Executors.newSingleThreadExecutor()
+    private var pendingAudioRequest: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -32,12 +39,79 @@ class MainActivity : FlutterActivity() {
                         stopService(Intent(this, PlaybackService::class.java))
                         result.success(null)
                     }
+
+                    // ---- Device music library ----
+                    // "granted" or "denied" (the question has not been asked, or was refused once).
+                    "audioPermissionStatus" -> result.success(if (hasAudioPermission()) "granted" else "denied")
+                    // Shows the system dialog. Answers "granted", "denied" or "blocked" (refused for good:
+                    // the dialog no longer appears and only the app settings can change it).
+                    "requestAudioPermission" -> {
+                        if (hasAudioPermission()) {
+                            result.success("granted")
+                        } else {
+                            pendingAudioRequest?.success("denied") // an older question is overtaken
+                            pendingAudioRequest = result
+                            requestPermissions(arrayOf(audioPermission()), REQUEST_AUDIO)
+                        }
+                    }
+                    "openAppSettings" -> {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                        )
+                        result.success(null)
+                    }
+                    "scanMediaStore" -> {
+                        if (!hasAudioPermission()) {
+                            result.error("no_permission", "Music access has not been granted", null)
+                        } else {
+                            val appContext = applicationContext
+                            background.execute {
+                                try {
+                                    val songs = MediaScanner.scan(appContext)
+                                    runOnUiThread { result.success(songs) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("scan_failed", e.message, null) }
+                                }
+                            }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_AUDIO) {
+            val answer = when {
+                hasAudioPermission() -> "granted"
+                // Refused and the system will not ask again.
+                !shouldShowRequestPermissionRationale(audioPermission()) -> "blocked"
+                else -> "denied"
+            }
+            pendingAudioRequest?.success(answer)
+            pendingAudioRequest = null
+        }
+    }
+
+    override fun onDestroy() {
+        background.shutdown()
+        super.onDestroy()
+    }
+
+    private fun audioPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun hasAudioPermission(): Boolean =
+        checkSelfPermission(audioPermission()) == PackageManager.PERMISSION_GRANTED
+
     private companion object {
         const val CHANNEL = "com.booker.lyric/playback"
+        const val REQUEST_AUDIO = 2
     }
 }

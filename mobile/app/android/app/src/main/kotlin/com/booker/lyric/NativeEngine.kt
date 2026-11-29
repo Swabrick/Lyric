@@ -16,4 +16,6 @@ object NativeEngine {
     external fun state(handle: Long): Int
     external fun positionMs(handle: Long): Long
     external fun durationMs(handle: Long): Long
+    external fun errorCode(handle: Long): Int
+    external fun lastError(handle: Long): String
 }

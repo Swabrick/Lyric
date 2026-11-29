@@ -66,4 +66,13 @@ JNIEXPORT void JNICALL Java_com_booker_lyric_NativeEngine_setVolume(JNIEnv*, job
     lyric_set_volume(eng(handle), volume);
 }
 
+JNIEXPORT jint JNICALL Java_com_booker_lyric_NativeEngine_errorCode(JNIEnv*, jobject, jlong handle) {
+    return lyric_get_error_code(eng(handle));
+}
+
+JNIEXPORT jstring JNICALL Java_com_booker_lyric_NativeEngine_lastError(JNIEnv* env, jobject,
+                                                                       jlong handle) {
+    return env->NewStringUTF(lyric_last_error(eng(handle)));
+}
+
 }  // extern "C"

@@ -2,24 +2,100 @@
 
 #include "Lyric/core/AudioEngine.hpp"
 
+#include <sys/stat.h>
+
+#include <atomic>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <exception>
+#include <mutex>
 #include <string>
 
 struct lyric_engine {
     lyric::core::AudioEngine engine;
-    std::string lastError;
     bool prepared = false;
+
+    // The last error. The text is guarded by errorMutex; the code can be read without the lock.
+    std::mutex errorMutex;
+    std::string lastError;
+    std::atomic<int32_t> errorCode{0};
+
+    // The engine opens a file on another thread, so a bad file is only noticed later. A request is "waiting"
+    // from lyric_play_uri until the requested file becomes the audible track (the snapshot's trackPath is
+    // that path). If the engine finishes while the audible track is still some other file (or none), the
+    // requested file never played. requestedPath is guarded by errorMutex.
+    std::atomic<bool> playRequested{false};
+    std::string requestedPath;
 };
 
 namespace {
 
 using lyric::core::TransportSnapshot;
 
-int32_t fail(lyric_engine* e, int32_t code, const char* message) {
+void setError(lyric_engine* e, int32_t code, const std::string& message) {
+    std::lock_guard<std::mutex> lock(e->errorMutex);
+    e->lastError = message;
+    e->errorCode = code;
+}
+
+void clearError(lyric_engine* e) {
+    std::lock_guard<std::mutex> lock(e->errorMutex);
+    e->lastError.clear();
+    e->errorCode = 0;
+}
+
+int32_t fail(lyric_engine* e, int32_t code, const std::string& message) {
     if (e != nullptr) {
-        e->lastError = message;
+        setError(e, code, message);
     }
     return code;
+}
+
+// Empty when a plain file path can be opened for reading, otherwise the reason it cannot.
+// Addresses with a scheme ("content://...") are opened through the stream registry, not checked here.
+std::string checkReadable(const char* path) {
+    const char* scheme = std::strstr(path, "://");
+    if (scheme != nullptr && scheme != path) {
+        return {};
+    }
+    struct stat st {};
+    if (stat(path, &st) != 0) {
+        return std::string("cannot open the file: ") + std::strerror(errno);
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return "cannot open the file: not a regular file";
+    }
+    std::FILE* f = std::fopen(path, "rb");
+    if (f == nullptr) {
+        return std::string("cannot open the file: ") + std::strerror(errno);
+    }
+    std::fclose(f);
+    return {};
+}
+
+// The state as the C interface reports it. Also notices a request that never became audible and records it
+// as LYRIC_ERR_DECODE, so lyric_get_error_code and lyric_last_error agree with the state.
+int32_t currentState(lyric_engine* engine) {
+    const TransportSnapshot snap = engine->engine.snapshot();
+    switch (snap.state) {
+        case TransportSnapshot::State::Playing: return LYRIC_STATE_PLAYING;
+        case TransportSnapshot::State::Paused: return LYRIC_STATE_PAUSED;
+        case TransportSnapshot::State::Finished: {
+            std::lock_guard<std::mutex> lock(engine->errorMutex);
+            const bool neverPlayed = engine->playRequested.load() && snap.trackPath != engine->requestedPath;
+            if (!neverPlayed) {
+                return LYRIC_STATE_FINISHED;
+            }
+            if (engine->errorCode.load() == 0) {
+                engine->lastError = "this file could not be played (damaged or not a supported format)";
+                engine->errorCode = LYRIC_ERR_DECODE;
+            }
+            return LYRIC_STATE_ERROR;
+        }
+        default: return LYRIC_STATE_IDLE;
+    }
 }
 
 }  // namespace
@@ -58,9 +134,22 @@ int32_t lyric_play_uri(lyric_engine* engine, const char* path_utf8) {
         return fail(engine, LYRIC_ERR_PREPARE, "engine is not prepared");
     }
     try {
+        clearError(engine);
+        engine->playRequested = false;
+
+        const std::string problem = checkReadable(path_utf8);
+        if (!problem.empty()) {
+            return fail(engine, LYRIC_ERR_OPEN, problem);  // the current song, if any, keeps playing
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(engine->errorMutex);
+            engine->requestedPath = path_utf8;
+        }
         if (!engine->engine.playNow(path_utf8)) {
             return fail(engine, LYRIC_ERR_START, "playback could not start");
         }
+        engine->playRequested = true;
         return LYRIC_OK;
     } catch (const std::exception& ex) {
         return fail(engine, LYRIC_ERR_INTERNAL, ex.what());
@@ -83,7 +172,11 @@ void lyric_resume(lyric_engine* engine) {
 
 void lyric_stop(lyric_engine* engine) {
     if (engine != nullptr) {
-        try { engine->engine.stop(); } catch (...) {}
+        try {
+            engine->playRequested = false;
+            clearError(engine);
+            engine->engine.stop();
+        } catch (...) {}
     }
 }
 
@@ -105,12 +198,7 @@ int32_t lyric_get_state(lyric_engine* engine) {
         return LYRIC_STATE_IDLE;
     }
     try {
-        switch (engine->engine.snapshot().state) {
-            case TransportSnapshot::State::Playing: return LYRIC_STATE_PLAYING;
-            case TransportSnapshot::State::Paused: return LYRIC_STATE_PAUSED;
-            case TransportSnapshot::State::Finished: return LYRIC_STATE_FINISHED;
-            default: return LYRIC_STATE_IDLE;
-        }
+        return currentState(engine);
     } catch (...) {
         return LYRIC_STATE_IDLE;
     }
@@ -149,8 +237,30 @@ uint64_t lyric_get_starvations(lyric_engine* engine) {
     }
 }
 
+int32_t lyric_get_error_code(lyric_engine* engine) {
+    if (engine == nullptr) {
+        return LYRIC_ERR_ARGUMENT;
+    }
+    try {
+        currentState(engine);  // notices a file that never became audible
+    } catch (...) {
+    }
+    return engine->errorCode.load();
+}
+
 const char* lyric_last_error(lyric_engine* engine) {
-    return engine != nullptr ? engine->lastError.c_str() : "no engine";
+    if (engine == nullptr) {
+        return "no engine";
+    }
+    // A copy per calling thread, so two threads reading the text never see it change under them.
+    thread_local std::string copy;
+    try {
+        std::lock_guard<std::mutex> lock(engine->errorMutex);
+        copy = engine->lastError;
+    } catch (...) {
+        copy.clear();
+    }
+    return copy.c_str();
 }
 
 void lyric_set_volume(lyric_engine* engine, float volume) {

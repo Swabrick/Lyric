@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
@@ -20,6 +21,9 @@ class LyricPlayer(looper: Looper) : SimpleBasePlayer(looper) {
 
     private val handler = Handler(looper)
     private var released = false
+
+    // One exception object for the whole time an error stands, so Media3 reports it once, not every second.
+    private var shownError: PlaybackException? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -64,6 +68,19 @@ class LyricPlayer(looper: Looper) : SimpleBasePlayer(looper) {
                 Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
             )
             .setPlaybackState(playbackState)
+
+        if (engineState == STATE_ERROR && h != 0L) {
+            // The song never played (missing, damaged or unsupported). Media3 shows idle with an error.
+            val error = shownError ?: PlaybackException(
+                NativeEngine.lastError(h),
+                null,
+                if (NativeEngine.errorCode(h) == ERR_OPEN) PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
+                else PlaybackException.ERROR_CODE_DECODING_FAILED
+            ).also { shownError = it }
+            builder.setPlayerError(error)
+        } else {
+            shownError = null
+        }
 
         if (durationMs > 0) {
             val metadata = MediaMetadata.Builder()
@@ -126,5 +143,9 @@ class LyricPlayer(looper: Looper) : SimpleBasePlayer(looper) {
         const val STATE_PLAYING = 1
         const val STATE_PAUSED = 2
         const val STATE_FINISHED = 3
+        const val STATE_ERROR = 4
+
+        // Values of the error codes in lyric_c.h
+        const val ERR_OPEN = 5
     }
 }

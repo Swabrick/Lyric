@@ -69,6 +69,7 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
   // The audible song as the core reports it (follows the queue by itself).
   Map<String, Object?> _track = const {};
   Timer? _poll;
+  DateTime _fastUntil = DateTime.fromMillisecondsSinceEpoch(0);
   int _state = 0;
   int _positionMs = 0;
   int _durationMs = 0;
@@ -79,7 +80,7 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
     super.initState();
     _reload();
     _loadAccess();
-    _poll = Timer.periodic(const Duration(milliseconds: 250), (_) => _tick());
+    _scheduleTick();
   }
 
   @override
@@ -133,6 +134,31 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
     }
   }
 
+  /// Looks at the engine every 250 ms, and every 40 to 50 ms while a change is expected (a button was just
+  /// pressed, or the song is in its last seconds), so the title changes when the sound does.
+  void _scheduleTick() {
+    _poll?.cancel();
+    _poll = Timer(_nextDelay(), () {
+      _tick();
+      if (mounted) _scheduleTick();
+    });
+  }
+
+  Duration _nextDelay() {
+    if (DateTime.now().isBefore(_fastUntil)) return const Duration(milliseconds: 40);
+    if (_state == LyricEngine.statePlaying && _durationMs > 0 && _durationMs - _positionMs < 4000) {
+      return const Duration(milliseconds: 50);
+    }
+    return const Duration(milliseconds: 250);
+  }
+
+  /// A command was just sent: refresh now, then keep a close watch for a moment.
+  void _burst() {
+    _fastUntil = DateTime.now().add(const Duration(milliseconds: 1500));
+    _tick();
+    _scheduleTick();
+  }
+
   void _tick() {
     if (!mounted) return;
     final engine = widget.engine;
@@ -182,6 +208,8 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
     if (code != 0) {
       // Refused at once (for example the file is gone). The song that was playing keeps playing.
       _message('Could not open "${song.title}": ${engine.lastError}');
+    } else {
+      _burst();
     }
   }
 
@@ -297,12 +325,24 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
                     ),
                     subtitle: Text(_nowPlayingLine()),
                     trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                      IconButton(icon: const Icon(Icons.skip_previous), onPressed: widget.engine.previous),
+                      IconButton(
+                        icon: const Icon(Icons.skip_previous),
+                        onPressed: () {
+                          widget.engine.previous();
+                          _burst();
+                        },
+                      ),
                       IconButton(
                         icon: Icon(playing ? Icons.pause : Icons.play_arrow),
                         onPressed: playing ? widget.engine.pause : widget.engine.resume,
                       ),
-                      IconButton(icon: const Icon(Icons.skip_next), onPressed: widget.engine.next),
+                      IconButton(
+                        icon: const Icon(Icons.skip_next),
+                        onPressed: () {
+                          widget.engine.next();
+                          _burst();
+                        },
+                      ),
                     ]),
                   ),
                 ],

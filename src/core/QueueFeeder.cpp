@@ -177,11 +177,21 @@ bool QueueFeeder::refreshMembers(const std::string& key, std::vector<std::string
     if (!hasContext() || key != key_) {
         return false;
     }
+    // In an in-order context cursor_ is an INDEX, so it must follow the songs, not the numbers: when songs before it
+    // are removed (or new ones inserted before it) the same index points at a different song, and the next song
+    // would be skipped or repeated. Re-anchor on the last song that was handed out.
+    const std::string lastHandedOut =
+        (!shuffle_ && cursor_ > 0 && cursor_ <= paths_.size()) ? paths_[cursor_ - 1] : std::string();
     paths_ = std::move(paths);
     if (shuffle_) {
         deck_.sync(key_, paths_);
-    } else if (cursor_ > paths_.size()) {
-        cursor_ = paths_.size();
+    } else {
+        const auto found = lastHandedOut.empty() ? paths_.end() : std::find(paths_.begin(), paths_.end(), lastHandedOut);
+        if (found != paths_.end()) {
+            cursor_ = static_cast<std::size_t>(found - paths_.begin()) + 1;
+        } else if (cursor_ > paths_.size()) {
+            cursor_ = paths_.size();
+        }
     }
     return true;
 }

@@ -298,6 +298,26 @@ TEST(QueueFeederTest, InOrderContextsPickUpNewSongsAtTheEnd) {
     EXPECT_EQ(feeder.take(10, "t0"), (Strings{"t1", "t2", "t3", "t4"}));
 }
 
+TEST(QueueFeederTest, InOrderContextKeepsItsPlaceWhenSongsBeforeTheCursorAreRemoved) {
+    ContextDeck deck(":memory:", 8);
+    QueueFeeder feeder(deck);
+    feeder.setContext("album", tracks(6), 2, false);
+    ASSERT_EQ(feeder.firstTrack(), "t2");
+    EXPECT_EQ(feeder.take(2, "t2"), (Strings{"t3", "t4"}));
+    ASSERT_TRUE(feeder.refreshMembers("album", {"t2", "t3", "t4", "t5"}));  // t0 and t1 were deleted
+    EXPECT_EQ(feeder.take(3, "t2"), (Strings{"t5"})) << "the index moved, the place must not: t5 comes next, nothing is skipped";
+}
+
+TEST(QueueFeederTest, InOrderContextDoesNotRepeatAQueuedSongWhenOneIsInsertedBeforeTheCursor) {
+    ContextDeck deck(":memory:", 8);
+    QueueFeeder feeder(deck);
+    feeder.setContext("album", tracks(5), 0, false);
+    ASSERT_EQ(feeder.firstTrack(), "t0");
+    EXPECT_EQ(feeder.take(2, "t0"), (Strings{"t1", "t2"}));
+    ASSERT_TRUE(feeder.refreshMembers("album", {"t0", "new", "t1", "t2", "t3", "t4"}));
+    EXPECT_EQ(feeder.take(5, "t0"), (Strings{"t3", "t4"})) << "t2 is already queued and must not play twice";
+}
+
 TEST(QueueFeederTest, NoContextMeansNothingToQueue) {
     ContextDeck deck(":memory:", 8);
     QueueFeeder feeder(deck);

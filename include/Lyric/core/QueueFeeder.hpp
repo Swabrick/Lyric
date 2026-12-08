@@ -92,6 +92,12 @@ public:
     /// deck (call before throwing the engine's queue away).
     void discardPending();
 
+    /// In-order contexts only (no effect while shuffled): after the engine's waiting queue was thrown
+    /// away, continue the walk right after `anchor` (the audible track, or the last track that stays
+    /// queued ahead of the speakers). Without this the songs that had been handed out but never heard are
+    /// lost: the cursor stays where it was and they are skipped. An unknown anchor changes nothing.
+    void rewindInOrder(const std::string& anchor);
+
     /// "Reset play history" for the current context.
     void resetHistory();
 

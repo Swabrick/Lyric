@@ -43,6 +43,7 @@ add_executable(lyric_tests
     core/ContextDeckTest.cpp
     core/QueueFeederTest.cpp
     core/QueueFeederDedupeTest.cpp
+    core/QueueFeederRewindTest.cpp
     core/PlayHistoryTest.cpp
     core/MoodClassifierTest.cpp
     core/ListeningLogTest.cpp

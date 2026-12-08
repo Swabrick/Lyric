@@ -215,6 +215,16 @@ void QueueFeeder::discardPending() {
     }
 }
 
+void QueueFeeder::rewindInOrder(const std::string& anchor) {
+    if (!hasContext() || shuffle_ || autoplayActive_ || anchor.empty()) {
+        return;
+    }
+    const auto found = std::find(paths_.begin(), paths_.end(), anchor);
+    if (found != paths_.end()) {
+        cursor_ = static_cast<std::size_t>(found - paths_.begin()) + 1;
+    }
+}
+
 void QueueFeeder::resetHistory() {
     if (hasContext() && shuffle_) {
         deck_.resetHistory(key_);

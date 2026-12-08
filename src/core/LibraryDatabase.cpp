@@ -5,14 +5,28 @@
 #include <sqlite3.h>
 
 #include <chrono>
+#include <filesystem>
 #include <functional>
+#include <map>
+#include <set>
 
 namespace lyric::core {
 
 namespace {
 
+// A text for the inside of an SQL string literal: every single quote doubled.
+std::string sqlQuote(const std::string& text) {
+    std::string out;
+    for (const char c : text) {
+        out += c;
+        if (c == '\'') out += '\'';
+    }
+    return out;
+}
+
 constexpr const char* kTrackColumns =
-    "id,path,title,artist,album,album_artist,genre,year,track_no,duration,mtime,size,added_at,last_played,play_count,liked";
+    "id,path,title,artist,album,album_artist,genre,year,track_no,duration,mtime,size,added_at,last_played,play_count,liked,"
+    "fingerprint,available";
 
 std::int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
@@ -70,6 +84,8 @@ LibraryTrack readTrack(const Statement& s) {
     t.lastPlayedAt = s.i64(13);
     t.playCount = s.i32(14);
     t.liked = s.i32(15) != 0;
+    t.fingerprint = s.str(16);
+    t.available = s.i32(17) != 0;
     return t;
 }
 
@@ -126,10 +142,80 @@ LibraryDatabase::LibraryDatabase(const std::string& utf8Path) {
         " track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,"
         " position INTEGER NOT NULL, PRIMARY KEY(playlist_id, track_id));"
         "CREATE TABLE IF NOT EXISTS searches(q TEXT PRIMARY KEY, at INTEGER NOT NULL);");
-    if (!created) {
+    if (!created || !migrate(utf8Path)) {
         sqlite3_close(db_);
         db_ = nullptr;
     }
+}
+
+// Schema versions, in the SQLite user_version:
+//   0  the original tables (path is the identity of a song)
+//   1  tracks.fingerprint (identity of the content) and tracks.available (the file was seen by the last scan)
+// A database that already holds songs is copied to "<file>.before-v1" first, and the change is one transaction:
+// either every step happens or none does.
+bool LibraryDatabase::migrate(const std::string& utf8Path) {
+    if (schemaVersion() >= 1) {
+        return migrateToV2();
+    }
+    if (utf8Path != ":memory:" && trackCount() > 0) {
+        exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        std::error_code ec;
+        const std::string backup = utf8Path + ".before-v1";
+        std::filesystem::copy_file(std::filesystem::path(reinterpret_cast<const char8_t*>(utf8Path.c_str())),
+                                   std::filesystem::path(reinterpret_cast<const char8_t*>(backup.c_str())),
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        // A backup that could not be made must not stop the app: the transaction below is still atomic.
+    }
+    if (!exec("BEGIN IMMEDIATE")) {
+        return false;
+    }
+    bool ok = true;
+    if (!columnExists("tracks", "fingerprint")) {
+        ok = ok && exec("ALTER TABLE tracks ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''");
+    }
+    if (!columnExists("tracks", "available")) {
+        ok = ok && exec("ALTER TABLE tracks ADD COLUMN available INTEGER NOT NULL DEFAULT 1");
+    }
+    ok = ok && exec("CREATE INDEX IF NOT EXISTS idx_tracks_fp ON tracks(fingerprint) WHERE fingerprint <> ''");
+    ok = ok && exec("PRAGMA user_version = 1");
+    if (!exec(ok ? "COMMIT" : "ROLLBACK")) {
+        return false;
+    }
+    return ok && migrateToV2();
+}
+
+// Version 2 only adds a table (taste exclusions), so it needs no backup copy.
+bool LibraryDatabase::migrateToV2() {
+    if (schemaVersion() >= 2) {
+        return true;
+    }
+    if (!exec("BEGIN IMMEDIATE")) {
+        return false;
+    }
+    const bool ok = exec(
+                        "CREATE TABLE IF NOT EXISTS taste_exclusions("
+                        " kind TEXT NOT NULL, subject TEXT NOT NULL, mode TEXT NOT NULL,"
+                        " until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0,"
+                        " PRIMARY KEY(kind, subject))") &&
+                    exec("PRAGMA user_version = 2");
+    return exec(ok ? "COMMIT" : "ROLLBACK") && ok;
+}
+
+bool LibraryDatabase::columnExists(const char* table, const char* column) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    Statement s(db_, std::string("PRAGMA table_info(") + table + ")");
+    while (s.row()) {
+        if (s.str(1) == column) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int LibraryDatabase::schemaVersion() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    Statement s(db_, "PRAGMA user_version");
+    return s.row() ? s.i32(0) : 0;
 }
 
 LibraryDatabase::~LibraryDatabase() {
@@ -189,12 +275,14 @@ void LibraryDatabase::upsertTrack(const LibraryTrack& t) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     Statement s(db_,
                 "INSERT INTO tracks(path,title,artist,album,album_artist,genre,year,track_no,duration,mtime,size,added_at,"
-                " search_key,title_key,artist_key,album_key)"
-                " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"
+                " search_key,title_key,artist_key,album_key,fingerprint,available)"
+                " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,1)"
                 " ON CONFLICT(path) DO UPDATE SET title=excluded.title, artist=excluded.artist, album=excluded.album,"
                 " album_artist=excluded.album_artist, genre=excluded.genre, year=excluded.year, track_no=excluded.track_no,"
                 " duration=excluded.duration, mtime=excluded.mtime, size=excluded.size, search_key=excluded.search_key,"
-                " title_key=excluded.title_key, artist_key=excluded.artist_key, album_key=excluded.album_key");
+                " title_key=excluded.title_key, artist_key=excluded.artist_key, album_key=excluded.album_key,"
+                " fingerprint=CASE WHEN excluded.fingerprint <> '' THEN excluded.fingerprint ELSE tracks.fingerprint END,"
+                " available=1");
     const std::string titleKey = foldForSearch(t.title);
     const std::string artistKey = foldForSearch(t.artist);
     const std::string albumKey = foldForSearch(t.album);
@@ -214,7 +302,187 @@ void LibraryDatabase::upsertTrack(const LibraryTrack& t) {
     s.text(14, titleKey);
     s.text(15, artistKey);
     s.text(16, albumKey);
+    s.text(17, t.fingerprint);
     s.done();
+}
+
+// ---------------------------------------------------------------- taste controls
+
+bool LibraryDatabase::setTasteExclusion(const std::string& kind, const std::string& subject, const std::string& mode,
+                                        std::int64_t until, std::int64_t now) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (kind.empty() || subject.empty() || (mode != "exclude" && mode != "snooze" && mode != "not_interested")) {
+        return false;
+    }
+    Statement s(db_,
+                "INSERT INTO taste_exclusions(kind,subject,mode,until,created_at) VALUES(?1,?2,?3,?4,?5)"
+                " ON CONFLICT(kind,subject) DO UPDATE SET mode=excluded.mode, until=excluded.until");
+    s.text(1, kind);
+    s.text(2, subject);
+    s.text(3, mode);
+    s.integer(4, until);
+    s.integer(5, now);
+    return s.ok() && s.done();
+}
+
+bool LibraryDatabase::removeTasteExclusion(const std::string& kind, const std::string& subject) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    Statement s(db_, "DELETE FROM taste_exclusions WHERE kind = ?1 AND subject = ?2");
+    s.text(1, kind);
+    s.text(2, subject);
+    return s.ok() && s.done();
+}
+
+std::vector<TasteExclusion> LibraryDatabase::tasteExclusions(std::int64_t now) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    {
+        Statement expired(db_, "DELETE FROM taste_exclusions WHERE mode = 'snooze' AND until > 0 AND until <= ?1");
+        expired.integer(1, now);
+        expired.done();
+    }
+    std::vector<TasteExclusion> out;
+    Statement s(db_, "SELECT kind, subject, mode, until, created_at FROM taste_exclusions ORDER BY created_at DESC, rowid DESC");
+    while (s.row()) {
+        TasteExclusion e;
+        e.kind = s.str(0);
+        e.subject = s.str(1);
+        e.mode = s.str(2);
+        e.until = s.i64(3);
+        e.createdAt = s.i64(4);
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+bool LibraryDatabase::clearListeningHistory() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    Statement s(db_, "UPDATE tracks SET play_count = 0, last_played = 0");
+    return s.ok() && s.done();
+}
+
+std::optional<LibraryTrack> LibraryDatabase::trackById(std::int64_t id) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    Statement s(db_, std::string("SELECT ") + kTrackColumns + " FROM tracks WHERE id = ?1");
+    s.integer(1, id);
+    if (!s.row()) {
+        return std::nullopt;
+    }
+    return readTrack(s);
+}
+
+// ---------------------------------------------------------------- backup and restore
+
+bool LibraryDatabase::backupTo(const std::string& utf8Path) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(reinterpret_cast<const char8_t*>(utf8Path.c_str())), ec);
+    const std::string sql = "VACUUM INTO '" + sqlQuote(utf8Path) + "'";
+    sqlite3_exec(db_, sql.c_str(), nullptr, nullptr, nullptr);
+    return std::filesystem::exists(std::filesystem::path(reinterpret_cast<const char8_t*>(utf8Path.c_str())), ec);
+}
+
+bool LibraryDatabase::restoreFrom(const std::string& utf8Path) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    sqlite3* source = nullptr;
+    if (sqlite3_open_v2(utf8Path.c_str(), &source, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        sqlite3_close(source);
+        return false;
+    }
+    // Only a Lyric library is accepted: it must have the tracks table.
+    bool looksRight = false;
+    {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(source, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('tracks','playlists')", -1,
+                               &st, nullptr) == SQLITE_OK) {
+            looksRight = sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 2;
+        }
+        sqlite3_finalize(st);
+    }
+    bool ok = false;
+    if (looksRight) {
+        sqlite3_backup* copy = sqlite3_backup_init(db_, "main", source, "main");
+        if (copy != nullptr) {
+            ok = sqlite3_backup_step(copy, -1) == SQLITE_DONE;
+            sqlite3_backup_finish(copy);
+        }
+    }
+    sqlite3_close(source);
+    if (!ok) {
+        return false;
+    }
+    // The file may be of an older version: bring it up to the current one (an older backup is upgraded the
+    // same way an old database is).
+    return migrate(":memory:");  // ":memory:" only skips the file copy: the database is already open
+}
+
+// ---------------------------------------------------------------- identity and availability
+
+std::vector<LibraryTrack> LibraryDatabase::tracksWithFingerprint(const std::string& fingerprint) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    std::vector<LibraryTrack> out;
+    if (fingerprint.empty()) {
+        return out;
+    }
+    Statement s(db_, std::string("SELECT ") + kTrackColumns + " FROM tracks WHERE fingerprint = ?1 ORDER BY id");
+    s.text(1, fingerprint);
+    while (s.row()) {
+        out.push_back(readTrack(s));
+    }
+    return out;
+}
+
+bool LibraryDatabase::setFingerprint(std::int64_t id, const std::string& fingerprint) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    Statement s(db_, "UPDATE tracks SET fingerprint = ?1 WHERE id = ?2");
+    s.text(1, fingerprint);
+    s.integer(2, id);
+    return s.ok() && s.done();
+}
+
+bool LibraryDatabase::movePath(std::int64_t id, const std::string& newPath) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    Statement taken(db_, "SELECT id FROM tracks WHERE path = ?1");
+    taken.text(1, newPath);
+    if (taken.row() && taken.i64(0) != id) {
+        return false;
+    }
+    Statement s(db_, "UPDATE tracks SET path = ?1, available = 1 WHERE id = ?2");
+    s.text(1, newPath);
+    s.integer(2, id);
+    return s.ok() && s.done();
+}
+
+int LibraryDatabase::markAvailability(const std::set<std::string>& presentPaths) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    std::vector<std::pair<std::int64_t, int>> changes;  // id, new value
+    int unavailable = 0;
+    {
+        Statement s(db_, "SELECT id, path, available FROM tracks");
+        while (s.row()) {
+            const int want = presentPaths.count(s.str(1)) != 0 ? 1 : 0;
+            if (want == 0) {
+                ++unavailable;
+            }
+            if (want != s.i32(2)) {
+                changes.emplace_back(s.i64(0), want);
+            }
+        }
+    }
+    beginBatch();
+    for (const auto& [id, value] : changes) {
+        Statement u(db_, "UPDATE tracks SET available = ?1 WHERE id = ?2");
+        u.integer(1, value);
+        u.integer(2, id);
+        u.done();
+    }
+    commitBatch();
+    return unavailable;
+}
+
+int LibraryDatabase::unavailableCount() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    Statement s(db_, "SELECT COUNT(*) FROM tracks WHERE available = 0");
+    return s.row() ? s.i32(0) : 0;
 }
 
 std::optional<FileStamp> LibraryDatabase::stampFor(const std::string& path) const {
@@ -502,10 +770,43 @@ bool LibraryDatabase::removeFromPlaylist(std::int64_t id, const std::string& pat
     return s.ok() && s.done() && sqlite3_changes(db_) > 0;
 }
 
+bool LibraryDatabase::reorderPlaylist(std::int64_t id, const std::vector<std::string>& orderedPaths) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    // The new order must name exactly the songs the playlist has now (each once): a stale or damaged request
+    // from the UI must never drop or add songs.
+    std::map<std::string, std::int64_t> members;  // path -> track id
+    {
+        Statement s(db_, "SELECT t.path, t.id FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = ?1");
+        s.integer(1, id);
+        while (s.row()) {
+            members[s.str(0)] = s.i64(1);
+        }
+    }
+    if (members.size() != orderedPaths.size()) {
+        return false;
+    }
+    std::set<std::string> seen;
+    for (const std::string& path : orderedPaths) {
+        if (members.count(path) == 0 || !seen.insert(path).second) {
+            return false;
+        }
+    }
+    beginBatch();
+    for (std::size_t i = 0; i < orderedPaths.size(); ++i) {
+        Statement u(db_, "UPDATE playlist_tracks SET position = ?1 WHERE playlist_id = ?2 AND track_id = ?3");
+        u.integer(1, static_cast<std::int64_t>(i));
+        u.integer(2, id);
+        u.integer(3, members[orderedPaths[i]]);
+        u.done();
+    }
+    commitBatch();
+    return true;
+}
+
 std::vector<LibraryTrack> LibraryDatabase::playlistTracks(std::int64_t id) const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     Statement s(db_, std::string("SELECT t.id,t.path,t.title,t.artist,t.album,t.album_artist,t.genre,t.year,t.track_no,"
-                                 "t.duration,t.mtime,t.size,t.added_at,t.last_played,t.play_count,t.liked "
+                                 "t.duration,t.mtime,t.size,t.added_at,t.last_played,t.play_count,t.liked,t.fingerprint,t.available "
                                  "FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id "
                                  "WHERE pt.playlist_id = ?1 ORDER BY pt.position"));
     s.integer(1, id);

@@ -29,6 +29,19 @@ struct LibraryTrack {
     std::int64_t lastPlayedAt = 0; // 0 = never
     int playCount = 0;
     bool liked = false;
+    /// Identity of the file's CONTENT (see fileFingerprint): survives moving and renaming. "" until it was computed.
+    std::string fingerprint;
+    /// False when the last complete scan did not find the file. The row is kept (likes, playlists, plays stay).
+    bool available = true;
+};
+
+/// A song, album or artist the user told Lyric to leave out of suggestions (it stays in the library and in lists).
+struct TasteExclusion {
+    std::string kind;     ///< "song" (subject = track id), "album" (subject = "artist\x1falbum"), "artist" (subject = name)
+    std::string subject;
+    std::string mode;     ///< "exclude", "snooze" or "not_interested"
+    std::int64_t until = 0;      ///< a snooze ends at this time (seconds since 1970); 0 = no end
+    std::int64_t createdAt = 0;
 };
 
 struct LibraryAlbum {
@@ -99,6 +112,37 @@ public:
     /// been deleted). Returns how many were removed.
     int removeTracksNotIn(const std::string& folder, const std::set<std::string>& keep);
 
+    // ---- Taste controls (schema version 2) ----
+    bool setTasteExclusion(const std::string& kind, const std::string& subject, const std::string& mode,
+                           std::int64_t until, std::int64_t now);
+    bool removeTasteExclusion(const std::string& kind, const std::string& subject);
+    /// The exclusions in force at `now` (a snooze that has ended is not in force; it is removed here).
+    std::vector<TasteExclusion> tasteExclusions(std::int64_t now);
+    /// Forgets what was learned from listening: play counts and last-played times go back to zero.
+    bool clearListeningHistory();
+    std::optional<LibraryTrack> trackById(std::int64_t id) const;
+
+    // ---- Backup and restore ----
+    /// Writes a consistent copy of the whole database to `path` (an SQLite file). False on failure.
+    bool backupTo(const std::string& utf8Path) const;
+    /// Replaces the content of this database with the SQLite file at `path`, which must be a Lyric library of any
+    /// older or the current version (it is upgraded). Nothing changes if the file is not a usable library.
+    bool restoreFrom(const std::string& utf8Path);
+
+    // ---- Identity and availability (schema version 1) ----
+    /// The rows whose content fingerprint is `fingerprint` (several when the same file was copied).
+    std::vector<LibraryTrack> tracksWithFingerprint(const std::string& fingerprint) const;
+    bool setFingerprint(std::int64_t id, const std::string& fingerprint);
+    /// Re-points a row at a new path (the file was moved or renamed): its id, likes, play counts and playlist
+    /// places stay. False if `newPath` already belongs to another row.
+    bool movePath(std::int64_t id, const std::string& newPath);
+    /// After a COMPLETE scan: rows whose path is in `presentPaths` become available, the others unavailable.
+    /// Nothing is deleted. Returns how many rows are unavailable afterwards.
+    int markAvailability(const std::set<std::string>& presentPaths);
+    int unavailableCount() const;
+    /// The schema version this database is at (the SQLite user_version).
+    int schemaVersion() const;
+
     // ---- Lists ----
     std::vector<LibraryTrack> allTracks(int limit = 100000, int offset = 0) const;  // artist, album, track no.
     std::vector<LibraryTrack> recentlyAdded(int limit) const;
@@ -129,6 +173,9 @@ public:
     /// Adds a track to the end of a playlist; false if it is already in it.
     bool addToPlaylist(std::int64_t id, const std::string& path);
     bool removeFromPlaylist(std::int64_t id, const std::string& path);
+    /// Puts a playlist's songs in the order of `orderedPaths`, which must name exactly its current songs.
+    /// False (and nothing changes) otherwise.
+    bool reorderPlaylist(std::int64_t id, const std::vector<std::string>& orderedPaths);
     std::vector<LibraryTrack> playlistTracks(std::int64_t id) const;
 
     // ---- Search history ----
@@ -138,6 +185,9 @@ public:
 
 private:
     bool exec(const char* sql);
+    bool migrate(const std::string& utf8Path);
+    bool migrateToV2();
+    bool columnExists(const char* table, const char* column) const;
 
     sqlite3* db_ = nullptr;
     mutable std::recursive_mutex mutex_;

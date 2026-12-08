@@ -74,6 +74,8 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
   int _positionMs = 0;
   int _durationMs = 0;
   bool _errorShown = false;
+  bool _shuffle = false;
+  int _repeat = 0; // 0 off, 1 all, 2 one
 
   @override
   void initState() {
@@ -171,6 +173,8 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
       _processed = engine.scanProcessed;
       _listed = engine.scanTotal;
       _track = engine.currentTrack();
+      _shuffle = engine.shuffle;
+      _repeat = engine.repeat;
     });
     if (state == LyricEngine.stateError) {
       if (!_errorShown) {
@@ -220,13 +224,36 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
       ..showSnackBar(SnackBar(content: Text(text)));
   }
 
-  /// "Artist · 0:42 / 3:10 · song 5 of 1294"
+  /// "Artist · 0:42 / 3:10 · shuffle · repeat all"
   String _nowPlayingLine() {
     final artist = ((_track['artist'] as String?) ?? '').isEmpty ? 'Unknown artist' : _track['artist'] as String;
-    final index = (_track['queueIndex'] as num?)?.toInt() ?? -1;
-    final count = (_track['queueCount'] as num?)?.toInt() ?? 0;
-    final place = index >= 0 ? ' · song ${index + 1} of $count' : '';
-    return '$artist · ${_clock(_positionMs)} / ${_clock(_durationMs)}$place';
+    final modes = [
+      if (_shuffle) 'shuffle',
+      if (_repeat == 1) 'repeat all',
+      if (_repeat == 2) 'repeat one',
+    ];
+    final suffix = modes.isEmpty ? '' : ' · ${modes.join(' · ')}';
+    return '$artist · ${_clock(_positionMs)} / ${_clock(_durationMs)}$suffix';
+  }
+
+  void _toggleShuffle() {
+    widget.engine.shuffle = !_shuffle;
+    _burst();
+  }
+
+  void _cycleRepeat() {
+    widget.engine.repeat = (_repeat + 1) % 3;
+    _burst();
+  }
+
+  void _shuffleAll() {
+    _errorShown = false;
+    final code = widget.engine.shuffleAll();
+    if (code != 0) {
+      _message('Could not start shuffle: ${widget.engine.lastError}');
+    } else {
+      _burst();
+    }
   }
 
   static String _clock(int ms) {
@@ -267,6 +294,12 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
                 FilledButton(
                   onPressed: (_scanning || !_dbOpen) ? null : _scan,
                   child: const Text('Scan into library'),
+                ),
+              if (_dbOpen && _total > 0)
+                OutlinedButton.icon(
+                  onPressed: _shuffleAll,
+                  icon: const Icon(Icons.shuffle),
+                  label: const Text('Shuffle all'),
                 ),
               if (_scanning && _coreRunning)
                 OutlinedButton(onPressed: widget.engine.cancelScan, child: const Text('Cancel')),
@@ -345,6 +378,25 @@ class _CoreLibraryScreenState extends State<CoreLibraryScreen> {
                       ),
                     ]),
                   ),
+                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    IconButton(
+                      tooltip: 'Shuffle',
+                      isSelected: _shuffle,
+                      icon: const Icon(Icons.shuffle),
+                      selectedIcon: const Icon(Icons.shuffle_on_outlined),
+                      onPressed: _toggleShuffle,
+                    ),
+                    const SizedBox(width: 24),
+                    IconButton(
+                      tooltip: 'Repeat',
+                      icon: Icon(_repeat == 2
+                          ? Icons.repeat_one_on_outlined
+                          : _repeat == 1
+                              ? Icons.repeat_on_outlined
+                              : Icons.repeat),
+                      onPressed: _cycleRepeat,
+                    ),
+                  ]),
                 ],
               ),
             ),

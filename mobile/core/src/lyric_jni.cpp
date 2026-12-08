@@ -20,20 +20,6 @@ JNIEXPORT jlong JNICALL Java_com_booker_lyric_NativeEngine_create(JNIEnv*, jobje
     return reinterpret_cast<jlong>(lyric_create());
 }
 
-JNIEXPORT jint JNICALL Java_com_booker_lyric_NativeEngine_play(JNIEnv* env, jobject, jlong handle,
-                                                               jstring path) {
-    if (path == nullptr) {
-        return LYRIC_ERR_ARGUMENT;
-    }
-    const char* utf = env->GetStringUTFChars(path, nullptr);
-    if (utf == nullptr) {
-        return LYRIC_ERR_INTERNAL;
-    }
-    const int32_t code = lyric_play_uri(eng(handle), utf);
-    env->ReleaseStringUTFChars(path, utf);
-    return code;
-}
-
 JNIEXPORT void JNICALL Java_com_booker_lyric_NativeEngine_pause(JNIEnv*, jobject, jlong handle) {
     lyric_pause(eng(handle));
 }
@@ -111,6 +97,33 @@ JNIEXPORT jint JNICALL Java_com_booker_lyric_NativeEngine_libraryOpen(JNIEnv* en
     std::vector<char> text(static_cast<std::size_t>(length) + 1, '\0');
     env->GetByteArrayRegion(dbPath, 0, length, reinterpret_cast<jbyte*>(text.data()));
     return lyric_library_open(eng(handle), text.data());
+}
+
+JNIEXPORT jint JNICALL Java_com_booker_lyric_NativeEngine_queueOpen(JNIEnv* env, jobject, jlong handle,
+                                                                    jbyteArray dbPath) {
+    if (dbPath == nullptr) {
+        return LYRIC_ERR_ARGUMENT;
+    }
+    const jsize length = env->GetArrayLength(dbPath);
+    std::vector<char> text(static_cast<std::size_t>(length) + 1, '\0');
+    env->GetByteArrayRegion(dbPath, 0, length, reinterpret_cast<jbyte*>(text.data()));
+    return lyric_queue_open(eng(handle), text.data());
+}
+
+JNIEXPORT jint JNICALL Java_com_booker_lyric_NativeEngine_resumeSaved(JNIEnv* env, jobject, jlong handle,
+                                                                      jbyteArray stateFile, jbyteArray soundFile) {
+    if (stateFile == nullptr) {
+        return LYRIC_ERR_ARGUMENT;
+    }
+    auto text = [env](jbyteArray bytes) {
+        const jsize length = env->GetArrayLength(bytes);
+        std::vector<char> out(static_cast<std::size_t>(length) + 1, '\0');
+        env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte*>(out.data()));
+        return out;
+    };
+    const std::vector<char> state = text(stateFile);
+    const std::vector<char> sound = soundFile != nullptr ? text(soundFile) : std::vector<char>{'\0'};
+    return lyric_resume_saved(eng(handle), state.data(), sound.data());
 }
 
 // paths: every path in UTF-8, each followed by one zero byte. Returns

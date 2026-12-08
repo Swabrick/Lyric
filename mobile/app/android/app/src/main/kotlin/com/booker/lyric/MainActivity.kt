@@ -30,6 +30,8 @@ class MainActivity : FlutterActivity() {
                         val handle = EngineHolder.getOrCreate()
                         // The library database lives in the app's private files, next to the test songs.
                         NativeEngine.libraryOpen(handle, File(filesDir, "library.db").absolutePath.toByteArray(Charsets.UTF_8))
+                        // The shuffle's memory (which songs were heard) lives in its own file next to it.
+                        NativeEngine.queueOpen(handle, File(filesDir, "shuffle.db").absolutePath.toByteArray(Charsets.UTF_8))
                         startService(Intent(this, PlaybackService::class.java))
                         result.success(handle)
                     }
@@ -41,6 +43,28 @@ class MainActivity : FlutterActivity() {
                     "stopService" -> {
                         stopService(Intent(this, PlaybackService::class.java))
                         result.success(null)
+                    }
+
+                    // Where backups are kept: a folder the user can reach with a file manager or a USB cable.
+                    "backupDir" -> {
+                        val base = getExternalFilesDir(null) ?: filesDir
+                        val dir = File(base, "backups")
+                        dir.mkdirs()
+                        result.success(dir.absolutePath)
+                    }
+
+                    // Cover art: the path of a cached JPEG for an album (or a song), or null when there is none.
+                    "art" -> {
+                        val key = call.argument<String>("key") ?: ""
+                        val path = call.argument<String>("path") ?: ""
+                        val size = call.argument<Int>("size") ?: 256
+                        if (key.isEmpty() || path.isEmpty()) {
+                            result.success(null)
+                        } else {
+                            ArtProvider.load(cacheDir, key, path, size) { file ->
+                                runOnUiThread { result.success(file) }
+                            }
+                        }
                     }
 
                     // ---- Device music library ----

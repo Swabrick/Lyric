@@ -30,6 +30,8 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         Log.i(TAG, "onCreate")
+        // The service can be started by a Bluetooth or lock-screen button with no app screen: make the engine usable.
+        EngineHolder.prepare(filesDir)
         session = MediaSession.Builder(this, LyricPlayer(Looper.getMainLooper())).build()
         // No MediaController binds to this service, so onGetSession is never called.
         // The session must be added explicitly or Media3 shows no notification.

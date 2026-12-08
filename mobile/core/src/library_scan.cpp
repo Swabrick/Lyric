@@ -1,5 +1,6 @@
 #include "library_scan.hpp"
 
+#include "Lyric/core/FileFingerprint.hpp"
 #include "Lyric/core/MediaMetadata.hpp"
 
 #include <algorithm>
@@ -8,8 +9,6 @@
 namespace lyric_mobile {
 
 namespace {
-
-constexpr int kBatchSize = 200;  // one transaction per 200 files (TRD 17.4 B)
 
 void appendJsonString(std::string& out, const std::string& s) {
     out += '"';
@@ -48,54 +47,10 @@ std::string fileStem(const std::string& path) {
 
 ScanSummary scanEntries(lyric::core::LibraryDatabase& db, const std::vector<ScanEntry>& entries,
                         std::atomic<int>& processed, const std::atomic<bool>& cancel) {
-    ScanSummary out;
-    int inBatch = 0;
-    db.beginBatch();
-    for (const ScanEntry& e : entries) {
-        if (cancel.load()) {
-            out.cancelled = true;
-            break;
-        }
-        const auto stamp = db.stampFor(e.path);
-        if (stamp && stamp->modifiedAt == e.modifiedAt && stamp->sizeBytes == e.sizeBytes) {
-            ++out.unchanged;
-        } else if (const auto meta = lyric::core::readMetadata(e.path)) {
-            lyric::core::LibraryTrack t;
-            t.path = e.path;
-            t.title = meta->title;
-            t.artist = meta->artist;
-            t.album = meta->album;
-            t.albumArtist = meta->albumArtist;
-            t.genre = meta->genre;
-            t.year = meta->year;
-            t.trackNumber = meta->trackNumber;
-            t.durationSeconds = meta->durationSeconds;
-            t.modifiedAt = e.modifiedAt;
-            t.sizeBytes = e.sizeBytes;
-            db.upsertTrack(t);  // keeps added-at, play count and likes of a song that is already there
-            if (stamp) {
-                ++out.updated;
-            } else {
-                ++out.added;
-            }
-        } else {
-            ++out.failed;
-        }
-        processed.fetch_add(1);
-        if (++inBatch >= kBatchSize) {
-            db.commitBatch();
-            db.beginBatch();
-            inBatch = 0;
-        }
-    }
-    db.commitBatch();
-
-    if (!out.cancelled) {
-        // Every listed file that has a row is added, updated or unchanged; the rest of the rows were not listed.
-        const int present = out.added + out.updated + out.unchanged;
-        out.missing = std::max(0, db.trackCount() - present);
-    }
-    return out;
+    SyncHooks hooks;
+    hooks.readMetadata = [](const std::string& path) { return lyric::core::readMetadata(path); };
+    hooks.fingerprint = [](const std::string& path) { return lyric::core::fileFingerprint(path); };
+    return syncLibrary(db, entries, hooks, processed, cancel);
 }
 
 std::string tracksPageJson(const lyric::core::LibraryDatabase& db, int offset, int limit) {
@@ -134,7 +89,7 @@ std::string tracksPageJson(const lyric::core::LibraryDatabase& db, int offset, i
 }
 
 std::string currentTrackJson(const std::string& path, const std::optional<lyric::core::LibraryTrack>& track,
-                             double audibleDurationSeconds, int queueIndex, int queueCount) {
+                             double audibleDurationSeconds, const QueueInfo& queue) {
     if (path.empty()) {
         return "{}";
     }
@@ -149,8 +104,15 @@ std::string currentTrackJson(const std::string& path, const std::optional<lyric:
     out += ",\"album\":";
     appendJsonString(out, track ? track->album : std::string());
     out += ",\"durationMs\":" + std::to_string(static_cast<std::int64_t>(seconds * 1000.0));
-    out += ",\"queueIndex\":" + std::to_string(queueIndex);
-    out += ",\"queueCount\":" + std::to_string(queueCount) + "}";
+    out += std::string(",\"hasNext\":") + (queue.hasNext ? "true" : "false");
+    out += std::string(",\"hasPrevious\":") + (queue.hasPrevious ? "true" : "false");
+    out += std::string(",\"shuffle\":") + (queue.shuffle ? "true" : "false");
+    const int repeat = queue.repeat == lyric::core::RepeatMode::One ? 2 : queue.repeat == lyric::core::RepeatMode::All ? 1 : 0;
+    out += ",\"repeat\":" + std::to_string(repeat);
+    out += std::string(",\"liked\":") + (track && track->liked ? "true" : "false");
+    out += ",\"context\":";
+    appendJsonString(out, queue.contextKey);
+    out += "}";
     return out;
 }
 

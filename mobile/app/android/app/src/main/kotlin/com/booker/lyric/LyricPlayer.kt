@@ -33,11 +33,40 @@ class LyricPlayer(looper: Looper) : SimpleBasePlayer(looper) {
         val title: String,
         val artist: String,
         val album: String,
-        val queueIndex: Int = -1,
-        val queueCount: Int = 0
-    ) {
-        val hasPrevious get() = queueIndex > 0
-        val hasNext get() = queueIndex >= 0 && queueIndex < queueCount - 1
+        val hasPrevious: Boolean = false,
+        val hasNext: Boolean = false
+    )
+
+    /** What the last run left behind (playback.json), shown paused until a play button starts it. */
+    private class SavedInfo(val title: String, val artist: String, val album: String, val durationMs: Long, val positionMs: Long)
+
+    private var saved: SavedInfo? = null
+    private var savedLoaded = false
+
+    private fun loadSaved(): SavedInfo? {
+        if (!savedLoaded) {
+            savedLoaded = true
+            saved = try {
+                val file = java.io.File(EngineHolder.stateFile)
+                if (!file.exists()) {
+                    null
+                } else {
+                    val root = JSONObject(file.readText())
+                    val track = root.getJSONObject("track")
+                    if (track.optString("path").isEmpty()) {
+                        null
+                    } else {
+                        SavedInfo(
+                            track.optString("title"), track.optString("artist"), track.optString("album"),
+                            track.optLong("durationMs", 0L), root.optLong("positionMs", 0L)
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                null
+            }
+        }
+        return saved
     }
 
     // Index of the current song inside the window handed to Media3 (see getState).
@@ -55,7 +84,7 @@ class LyricPlayer(looper: Looper) : SimpleBasePlayer(looper) {
                 val o = JSONObject(json)
                 TrackInfo(
                     o.optString("path"), o.optString("title"), o.optString("artist"), o.optString("album"),
-                    o.optInt("queueIndex", -1), o.optInt("queueCount", 0)
+                    o.optBoolean("hasPrevious", false), o.optBoolean("hasNext", false)
                 )
             } catch (e: JSONException) {
                 TrackInfo("", "", "", "")
@@ -108,6 +137,11 @@ class LyricPlayer(looper: Looper) : SimpleBasePlayer(looper) {
         lastPlaying = engineState == STATE_PLAYING
         lastPositionMs = positionMs
         lastDurationMs = durationMs
+
+        // With the engine idle, the song of the last run is offered paused: a play button (notification, lock screen,
+        // Bluetooth) then starts it again where it was. As soon as the engine is busy the file is read afresh next time.
+        val restored = if (engineState == STATE_IDLE && h != 0L) loadSaved() else null.also { savedLoaded = false }
+        if (restored != null) return restoredState(restored)
 
         // What the queue allows comes from the core (queue position of the audible song).
         val track = if (h != 0L && durationMs > 0) currentTrack(h) else null
@@ -185,10 +219,46 @@ class LyricPlayer(looper: Looper) : SimpleBasePlayer(looper) {
         return builder.build()
     }
 
+    /** The player's state while the engine is idle and the last run's song is remembered: that song, paused. */
+    private fun restoredState(info: SavedInfo): SimpleBasePlayer.State {
+        val commands = Player.Commands.Builder().addAll(
+            Player.COMMAND_PLAY_PAUSE,
+            Player.COMMAND_PREPARE,
+            Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+            Player.COMMAND_GET_TIMELINE,
+            Player.COMMAND_GET_METADATA
+        ).build()
+        val metadata = MediaMetadata.Builder()
+            .setTitle(info.title)
+            .setArtist(info.artist)
+            .setAlbumTitle(info.album.takeIf { it.isNotEmpty() })
+            .build()
+        val item = SimpleBasePlayer.MediaItemData.Builder("restored")
+            .setDurationUs(if (info.durationMs > 0) info.durationMs * 1000L else androidx.media3.common.C.TIME_UNSET)
+            .setMediaMetadata(metadata)
+            .build()
+        return SimpleBasePlayer.State.Builder()
+            .setAvailableCommands(commands)
+            .setPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .setPlaybackState(Player.STATE_READY)
+            .setPlaylist(listOf(item))
+            .setCurrentMediaItemIndex(0)
+            .setContentPositionMs(info.positionMs)
+            .build()
+    }
+
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         val h = EngineHolder.handle
         if (h != 0L) {
-            if (playWhenReady) {
+            if (playWhenReady && NativeEngine.state(h) == STATE_IDLE && EngineHolder.stateFile.isNotEmpty()) {
+                // Nothing is loaded: start the song of the last run, with the sound as it was left.
+                NativeEngine.resumeSaved(
+                    h,
+                    EngineHolder.stateFile.toByteArray(Charsets.UTF_8),
+                    EngineHolder.soundFile.toByteArray(Charsets.UTF_8)
+                )
+                savedLoaded = false
+            } else if (playWhenReady) {
                 NativeEngine.resume(h)
             } else {
                 EngineHolder.focus?.userPaused()

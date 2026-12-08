@@ -68,8 +68,14 @@ target_link_libraries(lyric_play PRIVATE lyric_core)
 target_link_options(lyric_play PRIVATE -Wl,-z,max-page-size=16384)
 
 # ---- The shared library the app loads: the C interface over the engine ----
-add_library(lyric_engine SHARED src/lyric_c.cpp src/lyric_jni.cpp src/library_scan.cpp)
+add_library(lyric_engine SHARED src/lyric_c.cpp src/lyric_jni.cpp src/library_scan.cpp src/library_sync.cpp src/backup.cpp src/library_rpc.cpp src/sound_rpc.cpp src/queue_controller.cpp)
 target_include_directories(lyric_engine PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
 target_link_libraries(lyric_engine PRIVATE lyric_core)
 target_compile_options(lyric_engine PRIVATE -fvisibility=hidden -Wall -Wextra -Wpedantic)
 target_link_options(lyric_engine PRIVATE -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL)
+
+# ---- Tests of the mobile layer (queue controller), pushed to the phone like lyric_core_tests ----
+add_executable(lyric_mobile_tests tests/queue_controller_test.cpp tests/library_rpc_test.cpp tests/sound_rpc_test.cpp tests/library_sync_test.cpp tests/backup_test.cpp tests/taste_test.cpp src/queue_controller.cpp src/library_rpc.cpp src/library_sync.cpp src/backup.cpp src/sound_rpc.cpp)
+target_include_directories(lyric_mobile_tests PRIVATE src)
+target_link_libraries(lyric_mobile_tests PRIVATE lyric_core gtest gtest_main)
+target_link_options(lyric_mobile_tests PRIVATE -Wl,-z,max-page-size=16384)

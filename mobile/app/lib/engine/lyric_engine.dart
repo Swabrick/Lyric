@@ -3,11 +3,13 @@ import 'dart:ffi' as ffi;
 
 import 'package:ffi/ffi.dart';
 
+import '../core/engine_api.dart';
+
 /// Thin Dart wrapper over the C interface in lyric_c.h (mobile/core/include).
 /// The engine itself is created natively and shared with the playback service,
 /// so this class only attaches to it. Hand-written for now; the TRD generates this
 /// with ffigen later.
-class LyricEngine {
+class LyricEngine implements EngineApi {
   LyricEngine._(this._lib, this._handle) {
     _playUri = _lib.lookupFunction<
         ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>),
@@ -36,6 +38,34 @@ class LyricEngine {
         int Function(ffi.Pointer<ffi.Void>)>('lyric_get_error_code');
     _playLibrary = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>),
         int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>)>('lyric_play_library');
+    _shuffleAll = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+        int Function(ffi.Pointer<ffi.Void>)>('lyric_shuffle_all');
+    _setShuffle = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Int32),
+        void Function(ffi.Pointer<ffi.Void>, int)>('lyric_set_shuffle');
+    _getShuffle = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+        int Function(ffi.Pointer<ffi.Void>)>('lyric_get_shuffle');
+    _setRepeat = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Int32),
+        void Function(ffi.Pointer<ffi.Void>, int)>('lyric_set_repeat');
+    _getRepeat = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+        int Function(ffi.Pointer<ffi.Void>)>('lyric_get_repeat');
+    _libCall = _lib.lookupFunction<ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>),
+        ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>)>('lyric_lib_call');
+    _queueCall = _lib.lookupFunction<ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>),
+        ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>)>('lyric_queue_call');
+    _soundCall = _lib.lookupFunction<ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>),
+        ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>)>('lyric_sound_call');
+    _sleepCall = _lib.lookupFunction<ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>),
+        ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>)>('lyric_sleep_call');
+    _lyricsJson = _lib.lookupFunction<ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>),
+        ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>)>('lyric_lyrics_json');
+    _backupCall = _lib.lookupFunction<ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>),
+        ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>)>('lyric_backup_call');
+    _setPrivate = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Int32),
+        void Function(ffi.Pointer<ffi.Void>, int)>('lyric_set_private_session');
+    _getPrivate = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
+        int Function(ffi.Pointer<ffi.Void>)>('lyric_get_private_session');
+    _playContext = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>),
+        int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>)>('lyric_play_context');
     _next = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
         int Function(ffi.Pointer<ffi.Void>)>('lyric_next');
     _previous = _lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Void>),
@@ -76,6 +106,20 @@ class LyricEngine {
   late final int Function(ffi.Pointer<ffi.Void>) _getStarvations;
   late final int Function(ffi.Pointer<ffi.Void>) _getErrorCode;
   late final int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) _playLibrary;
+  late final int Function(ffi.Pointer<ffi.Void>) _shuffleAll;
+  late final void Function(ffi.Pointer<ffi.Void>, int) _setShuffle;
+  late final int Function(ffi.Pointer<ffi.Void>) _getShuffle;
+  late final void Function(ffi.Pointer<ffi.Void>, int) _setRepeat;
+  late final int Function(ffi.Pointer<ffi.Void>) _getRepeat;
+  late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) _libCall;
+  late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) _queueCall;
+  late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) _soundCall;
+  late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) _sleepCall;
+  late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) _lyricsJson;
+  late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) _backupCall;
+  late final void Function(ffi.Pointer<ffi.Void>, int) _setPrivate;
+  late final int Function(ffi.Pointer<ffi.Void>) _getPrivate;
+  late final int Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) _playContext;
   late final int Function(ffi.Pointer<ffi.Void>) _next;
   late final int Function(ffi.Pointer<ffi.Void>) _previous;
   late final ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>) _currentTrackJson;
@@ -123,23 +167,31 @@ class LyricEngine {
     }
   }
 
+  @override
   void pause() => _pause(_handle);
+  @override
   void resume() => _resume(_handle);
   void stop() => _stop(_handle);
+  @override
   int seekMs(int positionMs) => _seekMs(_handle, positionMs);
 
   /// 0 idle, 1 playing, 2 paused, 3 finished, 4 error (the last song never played).
+  @override
   int get state => _getState(_handle);
+  @override
   int get positionMs => _getPositionMs(_handle);
+  @override
   int get durationMs => _getDurationMs(_handle);
   int get starvations => _getStarvations(_handle);
   /// 0 when there is no error; see [errOpen] and [errDecode].
   int get errorCode => _getErrorCode(_handle);
+  @override
   String get lastError => _lastError(_handle).toDartString();
 
   // ---- Queue ----
 
-  /// Plays the library in library order from the song with this path; the songs after it follow gaplessly.
+  /// Plays the library from the song with this path; the songs after it follow gaplessly, in library order or,
+  /// when shuffle is on, as a random draw that never repeats a song until all have played.
   /// Returns 0 or an error code (5: the file cannot be opened, the current song keeps playing).
   int playLibrary(String startPath) {
     final path = startPath.toNativeUtf8();
@@ -150,13 +202,31 @@ class LyricEngine {
     }
   }
 
+  /// Turns shuffle on (and keeps it on) and starts a random song of the library.
+  int shuffleAll() => _shuffleAll(_handle);
+
+  /// Shuffle on or off. The audible song keeps playing; only what waits behind it changes.
+  @override
+  bool get shuffle => _getShuffle(_handle) != 0;
+  @override
+  set shuffle(bool on) => _setShuffle(_handle, on ? 1 : 0);
+
+  /// Repeat: 0 off, 1 all, 2 one.
+  @override
+  int get repeat => _getRepeat(_handle);
+  @override
+  set repeat(int mode) => _setRepeat(_handle, mode);
+
   /// Ends the current song and starts the next one.
+  @override
   int next() => _next(_handle);
 
-  /// After 3 s into a song: restarts it. Otherwise: the previous song.
+  /// After 3 s into a song (or with nothing behind it): restarts it. Otherwise: the song that played before.
+  @override
   int previous() => _previous(_handle);
 
-  /// The audible song: `{path, id, title, artist, album, durationMs, queueIndex, queueCount}`, or `{}`.
+  /// The audible song: `{path, id, title, artist, album, durationMs, hasNext, hasPrevious, shuffle, repeat}`, or `{}`.
+  @override
   Map<String, Object?> currentTrack() {
     final text = _currentTrackJson(_handle);
     if (text == ffi.nullptr) return const {};
@@ -167,14 +237,77 @@ class LyricEngine {
     }
   }
 
+  // ---- Lists, library and queue as JSON ----
+
+  /// Plays a list (library, album, artist, playlist, liked or an explicit list of paths). Returns 0 or an error code.
+  @override
+  int playContext(Map<String, Object?> request) {
+    final c = jsonEncode(request).toNativeUtf8();
+    try {
+      return _playContext(_handle, c);
+    } finally {
+      malloc.free(c);
+    }
+  }
+
+  Map<String, Object?> _jsonCall(
+          ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) fn, Map<String, Object?> request) =>
+      _textCall(fn, jsonEncode(request));
+
+  Map<String, Object?> _textCall(
+      ffi.Pointer<Utf8> Function(ffi.Pointer<ffi.Void>, ffi.Pointer<Utf8>) fn, String argument) {
+    final c = argument.toNativeUtf8();
+    try {
+      final text = fn(_handle, c);
+      if (text == ffi.nullptr) return {'ok': false, 'error': 'The engine did not answer'};
+      try {
+        return (jsonDecode(text.toDartString()) as Map).cast<String, Object?>();
+      } finally {
+        _stringFree(text);
+      }
+    } finally {
+      malloc.free(c);
+    }
+  }
+
+  /// One library request (see library_rpc.hpp); the answer always has `ok`.
+  @override
+  Map<String, Object?> libCall(Map<String, Object?> request) => _jsonCall(_libCall, request);
+
+  /// One queue request (see lyric_queue_call).
+  @override
+  Map<String, Object?> queueCall(Map<String, Object?> request) => _jsonCall(_queueCall, request);
+
+  @override
+  Map<String, Object?> backupCall(Map<String, Object?> request) => _jsonCall(_backupCall, request);
+
+  @override
+  bool get privateSession => _getPrivate(_handle) != 0;
+
+  @override
+  set privateSession(bool on) => _setPrivate(_handle, on ? 1 : 0);
+
+  @override
+  Map<String, Object?> soundCall(Map<String, Object?> request) => _jsonCall(_soundCall, request);
+
+  @override
+  Map<String, Object?> sleepCall(Map<String, Object?> request) => _jsonCall(_sleepCall, request);
+
+  @override
+  Map<String, Object?> lyricsFor(String path) => _textCall(_lyricsJson, path);
+
   // ---- Library (the core's song database) ----
 
   /// Songs in the library database, or -1 if it is not open.
+  @override
   int get libraryCount => _libraryCount(_handle);
 
   /// Progress of the running (or last) scan: entries handled, entries listed, and whether it is running.
+  @override
   int get scanProcessed => _scanProcessed(_handle);
+  @override
   int get scanTotal => _scanTotal(_handle);
+  @override
   bool get scanRunning => _scanRunning(_handle) != 0;
   void cancelScan() => _scanCancel(_handle);
 

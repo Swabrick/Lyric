@@ -7,7 +7,6 @@ object NativeEngine {
     }
 
     external fun create(): Long
-    external fun play(handle: Long, path: String): Int
     external fun pause(handle: Long)
     external fun resume(handle: Long)
     external fun stop(handle: Long)
@@ -25,8 +24,17 @@ object NativeEngine {
     /** Restarts the song after 3 s, otherwise plays the previous one. */
     external fun previous(handle: Long): Int
 
-    /** The audible song as UTF-8 JSON: path, id, title, artist, album, durationMs, queueIndex, queueCount. */
+    /** The audible song as UTF-8 JSON: path, id, title, artist, album, durationMs, hasNext, hasPrevious, shuffle, repeat. */
     external fun currentTrack(handle: Long): ByteArray
+
+    /**
+     * Picks up where the last run left off, with no app running (a lock-screen or Bluetooth button after the app was
+     * closed). Both arguments are file paths as UTF-8 bytes. Returns 0 or an error code.
+     */
+    external fun resumeSaved(handle: Long, stateFile: ByteArray, soundFile: ByteArray): Int
+
+    /** Opens the file that remembers the shuffle across restarts. [dbPath] is the file path as UTF-8 bytes. */
+    external fun queueOpen(handle: Long, dbPath: ByteArray): Int
 
     /** Opens the library database. [dbPath] is the file path as UTF-8 bytes. Returns 0 or an error code. */
     external fun libraryOpen(handle: Long, dbPath: ByteArray): Int

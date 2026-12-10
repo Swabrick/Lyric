@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../app/services.dart';
 import '../core/models.dart';
+import 'extras.dart';
 import 'nav.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-/// The bar above the tab bar: what is playing, play/pause, next. Tapping it opens the full player.
+/// The island above the tab bar: what is playing and play/pause. Swipe it left or right to change song (no Next
+/// button: the swipe replaces it). Tapping it opens the full player. Only the rounded island is solid; the area
+/// around it is clear, so the page shows through.
 class MiniPlayer extends StatelessWidget {
   const MiniPlayer({super.key});
 
@@ -20,7 +23,12 @@ class MiniPlayer extends StatelessWidget {
         final s = snap.data ?? const PlayerSnapshot();
         final track = s.track;
         if (track == null) return const SizedBox.shrink();
-        return Material(
+        return SwipeSkip(
+          canNext: s.hasNext,
+          canPrevious: s.hasPrevious,
+          onNext: player.next,
+          onPrevious: player.previous,
+          child: Material(
           color: Tk.surface1,
           clipBehavior: Clip.antiAlias,
           shape: RoundedRectangleBorder(
@@ -34,7 +42,7 @@ class MiniPlayer extends StatelessWidget {
               child: Stack(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 0, 4, 2),
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 2),
                     child: Row(
                       children: [
                         ArtImage(artKey: track.artKey, path: track.path, size: 46, radius: 10),
@@ -51,18 +59,12 @@ class MiniPlayer extends StatelessWidget {
                         ),
                         IconButton(
                           tooltip: s.isPlaying ? 'Pause' : 'Play',
-                          iconSize: 30,
+                          iconSize: 34,
                           icon: Icon(s.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
                           onPressed: () {
                             final error = player.togglePlay();
                             if (error != null) showToast(context, error);
                           },
-                        ),
-                        IconButton(
-                          tooltip: 'Next',
-                          iconSize: 28,
-                          icon: const Icon(Icons.skip_next_rounded),
-                          onPressed: s.hasNext ? player.next : null,
                         ),
                       ],
                     ),
@@ -86,6 +88,7 @@ class MiniPlayer extends StatelessWidget {
                 ],
               ),
             ),
+          ),
           ),
         );
       },

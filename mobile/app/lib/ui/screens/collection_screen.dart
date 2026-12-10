@@ -406,7 +406,7 @@ class _CollectionScreenState extends State<CollectionScreen> {
               );
             },
           ),
-        const SliverToBoxAdapter(child: SizedBox(height: kShellInset)),
+        SliverToBoxAdapter(child: SizedBox(height: widget.embedded ? kShellInset : kDetailInset)),
       ],
     );
     return widget.embedded ? body : DetailScaffold(child: body);

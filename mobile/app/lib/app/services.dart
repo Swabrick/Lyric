@@ -3,8 +3,10 @@ import 'package:flutter/services.dart';
 
 import '../core/backup_model.dart';
 import '../core/library_api.dart';
+import '../core/lyric_scope.dart';
 import '../core/player_model.dart';
 import '../core/sound_model.dart';
+import '../core/ui_prefs.dart';
 import '../engine/lyric_engine.dart';
 import 'art_cache.dart';
 import 'scanner.dart';
@@ -19,6 +21,8 @@ class AppServices {
     required this.backup,
     required this.art,
     required this.scanner,
+    required this.prefs,
+    required this.scope,
   });
 
   final LyricEngine engine;
@@ -28,6 +32,12 @@ class AppServices {
   final BackupService backup;
   final ArtCache art;
   final LibraryScanner scanner;
+
+  /// The small interface choices: pins, the opt-in to look for music on the phone, the profile name.
+  final UiPrefs prefs;
+
+  /// Where Lyric's own music lives; everything else on the phone is shown in Downloads.
+  final LyricScope scope;
 
   static const _channel = MethodChannel('com.booker.lyric/playback');
   static const _filesDir = '/data/data/com.booker.lyric/files';
@@ -58,6 +68,8 @@ class AppServices {
       backup: backup,
       art: ArtCache(),
       scanner: LibraryScanner(engine, library),
+      prefs: UiPrefs('$_filesDir/ui_prefs.json'),
+      scope: const LyricScope('$_filesDir/Lyric'),
     );
     await sound.start();
     await player.start();
@@ -68,6 +80,7 @@ class AppServices {
     player.dispose();
     sound.dispose();
     scanner.dispose();
+    prefs.dispose();
     library.dispose();
   }
 }

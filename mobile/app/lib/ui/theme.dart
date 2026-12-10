@@ -19,10 +19,20 @@ class Tk {
   static const track = Color(0xFF2A2D36);
   static const seekRail = Color(0xFF5A5F6B);
   static const error = Color(0xFFFF6B6B);
-  static const warning = Color(0xFFF5B94D);
+  static const warning = Color(0xFF7FD6C2); // teal: the palette has no yellow, orange or brown
   static const success = Color(0xFF5FD39A);
   static const info = Color(0xFF7DB4FF);
   static const scrim = Color(0x9E000000);
+
+  // The cool accents (shades of blue and green) that replace every brownish tone.
+  static const blueDeep = Color(0xFF16263B);
+  static const blueMid = Color(0xFF24466E);
+  static const greenDeep = Color(0xFF123428);
+  static const greenMid = Color(0xFF1F5B46);
+
+  // The floating bottom dock: the bar is about 90 percent see-through, the line above it is invisible.
+  static const dockFill = Color(0x1A030303);
+  static const dockScrim = Color(0x59000000);
 
   // Spacing (4 pt base)
   static const double xs = 4;
@@ -39,7 +49,7 @@ class Tk {
   /// Room for the mini player (62) + gap (8) + tab bar, so content never hides behind them.
   static const double shellBottomInset = 170;
   static const double miniPlayerHeight = 62;
-  static const double tabBarHeight = 72;
+  static const double tabBarHeight = 64;
 }
 
 /// The type scale (section 5.2). Sizes are in logical pixels and scale with the system text size.

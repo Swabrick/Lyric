@@ -1,30 +1,38 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:lyric/core/art_palette.dart';
+import 'package:lyric/core/lyric_scope.dart';
+import 'package:lyric/core/online_model.dart';
+import 'package:lyric/core/ui_prefs.dart';
 
-import 'package:lyric/main.dart';
-
+// Replaces the template counter test, which tested an app class that does not exist in Lyric. These are fast tests of
+// the interface's own logic; the larger set is `dart run tool/core_checks.dart`.
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  test('Liked songs lead when pinned and New playlist is always last', () {
+    final order = playlistRowOrder(playlistIds: [1, 2, 3], pinned: {3}, likedPinned: true);
+    expect(order, ['liked', 'p3', 'p1', 'p2', 'new']);
+    expect(playlistRowOrder(playlistIds: [], pinned: {}, likedPinned: false).last, 'new');
+  });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  test('Unpinned Liked songs sit after the pinned playlists', () {
+    final order = playlistRowOrder(playlistIds: [1, 2, 3], pinned: {2}, likedPinned: false);
+    expect(order, ['p2', 'liked', 'p1', 'p3', 'new']);
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+  test('Lyric folder scope tells Lyric music from phone music', () {
+    const scope = LyricScope('/data/files/Lyric');
+    expect(scope.owns('/data/files/Lyric/a.mp3'), isTrue);
+    expect(scope.owns('/data/files/LyricOther/a.mp3'), isFalse);
+    expect(ScopeKind.device.matches(scope, '/sdcard/Music/a.mp3'), isTrue);
+  });
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  test('A brown cover is tinted blue, never brown', () {
+    final hue = rgbToHsl(ambientFor(const Rgb(170, 110, 50)).top).h;
+    expect(hue, inInclusiveRange(180, 260));
+  });
+
+  test('Genre tile hues are blues and greens only', () {
+    for (var i = 0; i < 60; i++) {
+      expect(coolHue(i), inInclusiveRange(145, 235));
+    }
   });
 }

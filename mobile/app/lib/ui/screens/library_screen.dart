@@ -1,18 +1,23 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../../app/services.dart';
 import '../../core/library_api.dart';
+import '../../core/lyric_scope.dart';
 import '../../core/models.dart';
+import '../../core/ui_prefs.dart';
+import '../extras.dart';
 import '../nav.dart';
 import '../sheets.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
-enum _Segment { playlists, albums, artists, songs }
+enum _Segment { playlists, albums, artists, songs, podcasts, audiobooks }
 
-/// Library: playlists, albums, artists and all songs.
+/// Library: your playlists, and the music that belongs to Lyric itself (its own folder). Music found on the phone is
+/// not here: it is in Downloads, after you ask Lyric to look for it in Settings.
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key, required this.onSearch, required this.onOpenSettings});
 
@@ -24,7 +29,7 @@ class LibraryScreen extends StatefulWidget {
 }
 
 class _LibraryScreenState extends State<LibraryScreen> {
-  _Segment _segment = _Segment.albums;
+  _Segment _segment = _Segment.playlists;
 
   @override
   Widget build(BuildContext context) {
@@ -38,6 +43,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
             child: Row(
               children: [
                 const Expanded(child: Text('Library', style: Tx.titleL)),
+                IconButton(
+                  tooltip: 'Sort and layout, coming soon',
+                  icon: const Icon(Icons.sort_rounded, color: Tk.textTertiary),
+                  onPressed: () => showComingSoon(context, 'Sort and layout options'),
+                ),
                 IconButton(
                   tooltip: 'Search',
                   icon: const Icon(Icons.search_rounded, color: Tk.textSecondary),
@@ -64,6 +74,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       _Segment.albums => 'Albums',
                       _Segment.artists => 'Artists',
                       _Segment.songs => 'Songs',
+                      _Segment.podcasts => 'Podcasts',
+                      _Segment.audiobooks => 'Audiobooks',
                     },
                     selected: _segment == s,
                     onTap: () => setState(() => _segment = s),
@@ -76,9 +88,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
           Expanded(
             child: switch (_segment) {
               _Segment.playlists => const _PlaylistsTab(),
-              _Segment.albums => const _AlbumsTab(),
-              _Segment.artists => const _ArtistsTab(),
-              _Segment.songs => const _SongsTab(),
+              _Segment.albums => const AlbumsTab(scope: ScopeKind.lyric),
+              _Segment.artists => const ArtistsTab(scope: ScopeKind.lyric),
+              _Segment.songs => const SongsTab(scope: ScopeKind.lyric),
+              _Segment.podcasts => const ComingSoonPanel(
+                  icon: Icons.podcasts_rounded,
+                  title: 'Podcasts',
+                  message: 'Subscribe to shows, resume to the second and download episodes.',
+                ),
+              _Segment.audiobooks => const ComingSoonPanel(
+                  icon: Icons.menu_book_rounded,
+                  title: 'Audiobooks',
+                  message: 'Chapters, bookmarks and speed for audiobooks from your files.',
+                ),
             },
           ),
         ],
@@ -102,13 +124,45 @@ class _PlaylistsTabState extends State<_PlaylistsTab> with LibraryReloading<_Pla
   @override
   void reload() {
     try {
-      setState(() => _data = context.services.library.playlists());
+      final data = context.services.library.playlists();
+      // A deleted playlist must not stay pinned.
+      context.services.prefs.forgetMissingPlaylists(data.playlists.map((p) => p.id));
+      setState(() => _data = data);
     } on LibraryException catch (e) {
       showToast(context, e.message);
     }
   }
 
-  Future<void> _create() async {
+  Future<void> _newPlaylist() async {
+    final choice = await showLyricSheet<String>(
+      context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SheetHandle(),
+            SheetAction(
+              icon: Icons.queue_music_rounded,
+              label: 'New playlist',
+              onTap: () => Navigator.of(sheetContext).pop('playlist'),
+            ),
+            SheetAction(
+              icon: Icons.folder_outlined,
+              label: 'New folder (coming soon)',
+              color: Tk.textTertiary,
+              onTap: () => Navigator.of(sheetContext).pop('folder'),
+            ),
+            const SizedBox(height: Tk.m),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'folder') {
+      showComingSoon(context, 'Playlist folders');
+      return;
+    }
+    if (choice != 'playlist') return;
     final name = await showNameDialog(context, title: 'New playlist', confirmLabel: 'Create');
     if (name == null || !mounted) return;
     try {
@@ -120,59 +174,154 @@ class _PlaylistsTabState extends State<_PlaylistsTab> with LibraryReloading<_Pla
     }
   }
 
+  Future<void> _pinMenu({required String title, required bool pinned, required void Function(bool) setPinned}) {
+    return showLyricSheet<void>(
+      context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SheetHandle(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(Tk.margin, 0, Tk.margin, Tk.m),
+              child: Align(alignment: Alignment.centerLeft, child: Text(title, style: Tx.titleM)),
+            ),
+            SheetAction(
+              icon: pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+              label: pinned ? 'Unpin from the top' : 'Pin to the top',
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                setPinned(!pinned);
+              },
+            ),
+            const SizedBox(height: Tk.m),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final playlists = _data.playlists;
-    return ListView(
-      padding: const EdgeInsets.only(bottom: kShellInset),
+    final prefs = context.services.prefs;
+    return StreamBuilder<void>(
+      stream: prefs.changes,
+      builder: (context, _) {
+        final byId = {for (final p in _data.playlists) p.id: p};
+        final order = playlistRowOrder(
+          playlistIds: [for (final p in _data.playlists) p.id],
+          pinned: prefs.pinnedPlaylists.toSet(),
+          likedPinned: prefs.likedPinned,
+        );
+        return ListView(
+          padding: const EdgeInsets.only(bottom: kShellInset),
+          children: [
+            for (final token in order)
+              if (token == 'liked')
+                EntityRow(
+                  key: const ValueKey('liked'),
+                  artKey: 'liked',
+                  path: '',
+                  title: 'Liked songs',
+                  subtitle: '${prefs.likedPinned ? 'Pinned · ' : ''}${songCount(_data.likedCount)}',
+                  icon: Icons.favorite_rounded,
+                  trailing: _RowTrailing(pinned: prefs.likedPinned, onMore: () => _pinMenu(
+                        title: 'Liked songs',
+                        pinned: prefs.likedPinned,
+                        setPinned: (v) => prefs.likedPinned = v,
+                      )),
+                  onTap: () => openLiked(context),
+                )
+              else if (token == 'new')
+                EntityRow(
+                  key: const ValueKey('new'),
+                  artKey: 'new-playlist',
+                  path: '',
+                  title: 'New playlist',
+                  subtitle: 'Collect songs your way',
+                  icon: Icons.add_rounded,
+                  trailing: const SizedBox.shrink(),
+                  onTap: _newPlaylist,
+                )
+              else if (byId[int.parse(token.substring(1))] != null)
+                _playlistRow(prefs, byId[int.parse(token.substring(1))]!),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _playlistRow(UiPrefs prefs, Playlist p) {
+    final pinned = prefs.isPinned(p.id);
+    return EntityRow(
+      key: ValueKey('p${p.id}'),
+      artKey: p.artKey,
+      path: p.coverPath,
+      title: p.name,
+      subtitle: '${pinned ? 'Pinned · ' : ''}${songCount(p.trackCount)}',
+      icon: Icons.queue_music_rounded,
+      trailing: _RowTrailing(
+        pinned: pinned,
+        onMore: () => _pinMenu(title: p.name, pinned: pinned, setPinned: (v) => prefs.setPinned(p.id, v)),
+      ),
+      onTap: () => openPlaylist(context, p),
+    );
+  }
+}
+
+/// The end of a playlist row: a pin mark when pinned, and a button for the pin menu.
+class _RowTrailing extends StatelessWidget {
+  const _RowTrailing({required this.pinned, required this.onMore});
+
+  final bool pinned;
+  final VoidCallback onMore;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        EntityRow(
-          artKey: 'liked',
-          path: '',
-          title: 'Liked songs',
-          subtitle: songCount(_data.likedCount),
-          icon: Icons.favorite_rounded,
-          onTap: () => openLiked(context),
+        if (pinned) const Icon(Icons.push_pin_rounded, size: 17, color: Tk.info),
+        IconButton(
+          tooltip: 'More',
+          icon: const Icon(Icons.more_vert_rounded, color: Tk.textTertiary),
+          onPressed: onMore,
         ),
-        EntityRow(
-          artKey: 'new-playlist',
-          path: '',
-          title: 'New playlist',
-          subtitle: 'Collect songs your way',
-          icon: Icons.add_rounded,
-          trailing: const SizedBox.shrink(),
-          onTap: _create,
-        ),
-        if (playlists.isEmpty)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(Tk.margin, Tk.xxl, Tk.margin, 0),
-            child: Text('Playlists you make will be listed here.', style: Tx.meta),
-          ),
-        for (final p in playlists)
-          EntityRow(
-            key: ValueKey('p${p.id}'),
-            artKey: p.artKey,
-            path: p.coverPath,
-            title: p.name,
-            subtitle: songCount(p.trackCount),
-            icon: Icons.queue_music_rounded,
-            onTap: () => openPlaylist(context, p),
-          ),
       ],
     );
   }
 }
 
-// ---------------------------------------------------------------- albums
-
-class _AlbumsTab extends StatefulWidget {
-  const _AlbumsTab();
-
-  @override
-  State<_AlbumsTab> createState() => _AlbumsTabState();
+/// The empty state of the music lists: in Library it explains that this is Lyric's own music; in Downloads it points
+/// to Settings, where the phone's music is added.
+Widget _emptyFor(ScopeKind scope, {required IconData icon, required String what}) {
+  if (scope == ScopeKind.lyric) {
+    return EmptyState(
+      icon: icon,
+      title: 'No $what from Lyric yet',
+      message: 'Music Lyric downloads is kept here, in its own folder. Music from your phone is in Downloads.',
+    );
+  }
+  return EmptyState(
+    icon: icon,
+    title: 'No $what from this phone',
+    message: 'Add music from this phone in Settings, Library, and it will be organised here.',
+  );
 }
 
-class _AlbumsTabState extends State<_AlbumsTab> with LibraryReloading<_AlbumsTab> {
+// ---------------------------------------------------------------- albums
+
+class AlbumsTab extends StatefulWidget {
+  const AlbumsTab({super.key, required this.scope});
+
+  /// Lyric's own music (Library) or music found on the phone (Downloads).
+  final ScopeKind scope;
+
+  @override
+  State<AlbumsTab> createState() => _AlbumsTabState();
+}
+
+class _AlbumsTabState extends State<AlbumsTab> with LibraryReloading<AlbumsTab> {
   List<Album> _albums = const [];
   bool _loaded = false;
 
@@ -180,7 +329,10 @@ class _AlbumsTabState extends State<_AlbumsTab> with LibraryReloading<_AlbumsTab
   void reload() {
     try {
       setState(() {
-        _albums = context.services.library.albums();
+        _albums = [
+          for (final a in context.services.library.albums())
+            if (widget.scope.matches(context.services.scope, a.coverPath)) a,
+        ];
         _loaded = true;
       });
     } on LibraryException catch (e) {
@@ -191,11 +343,7 @@ class _AlbumsTabState extends State<_AlbumsTab> with LibraryReloading<_AlbumsTab
   @override
   Widget build(BuildContext context) {
     if (_loaded && _albums.isEmpty) {
-      return const EmptyState(
-        icon: Icons.album_rounded,
-        title: 'No albums yet',
-        message: 'Add your music from Home or Settings and your albums appear here.',
-      );
+      return _emptyFor(widget.scope, icon: Icons.album_rounded, what: 'albums');
     }
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -228,14 +376,17 @@ class _AlbumsTabState extends State<_AlbumsTab> with LibraryReloading<_AlbumsTab
 
 // ---------------------------------------------------------------- artists
 
-class _ArtistsTab extends StatefulWidget {
-  const _ArtistsTab();
+class ArtistsTab extends StatefulWidget {
+  const ArtistsTab({super.key, required this.scope});
+
+  /// Lyric's own music (Library) or music found on the phone (Downloads).
+  final ScopeKind scope;
 
   @override
-  State<_ArtistsTab> createState() => _ArtistsTabState();
+  State<ArtistsTab> createState() => _ArtistsTabState();
 }
 
-class _ArtistsTabState extends State<_ArtistsTab> with LibraryReloading<_ArtistsTab> {
+class _ArtistsTabState extends State<ArtistsTab> with LibraryReloading<ArtistsTab> {
   List<Artist> _artists = const [];
   bool _loaded = false;
 
@@ -243,7 +394,10 @@ class _ArtistsTabState extends State<_ArtistsTab> with LibraryReloading<_Artists
   void reload() {
     try {
       setState(() {
-        _artists = context.services.library.artists();
+        _artists = [
+          for (final a in context.services.library.artists())
+            if (widget.scope.matches(context.services.scope, a.coverPath)) a,
+        ];
         _loaded = true;
       });
     } on LibraryException catch (e) {
@@ -254,11 +408,7 @@ class _ArtistsTabState extends State<_ArtistsTab> with LibraryReloading<_Artists
   @override
   Widget build(BuildContext context) {
     if (_loaded && _artists.isEmpty) {
-      return const EmptyState(
-        icon: Icons.person_rounded,
-        title: 'No artists yet',
-        message: 'Add your music from Home or Settings and your artists appear here.',
-      );
+      return _emptyFor(widget.scope, icon: Icons.person_rounded, what: 'artists');
     }
     return ListView.builder(
       padding: const EdgeInsets.only(bottom: kShellInset),
@@ -282,14 +432,17 @@ class _ArtistsTabState extends State<_ArtistsTab> with LibraryReloading<_Artists
 
 // ---------------------------------------------------------------- songs (loaded a page at a time)
 
-class _SongsTab extends StatefulWidget {
-  const _SongsTab();
+class SongsTab extends StatefulWidget {
+  const SongsTab({super.key, required this.scope});
+
+  /// Lyric's own music (Library) or music found on the phone (Downloads).
+  final ScopeKind scope;
 
   @override
-  State<_SongsTab> createState() => _SongsTabState();
+  State<SongsTab> createState() => _SongsTabState();
 }
 
-class _SongsTabState extends State<_SongsTab> with LibraryReloading<_SongsTab> {
+class _SongsTabState extends State<SongsTab> with LibraryReloading<SongsTab> {
   static const _pageSize = 200;
   final Map<int, List<Track>> _pages = {};
   final Set<int> _requested = {};
@@ -310,7 +463,7 @@ class _SongsTabState extends State<_SongsTab> with LibraryReloading<_SongsTab> {
     _requested.clear();
     _loadPage(0);
     try {
-      _letters = context.services.library.songIndex();
+      _letters = _filtered ? const [] : context.services.library.songIndex();
     } on LibraryException {
       _letters = const [];
     }
@@ -323,9 +476,30 @@ class _SongsTabState extends State<_SongsTab> with LibraryReloading<_SongsTab> {
     _scroll.jumpTo((offset * 60.0).clamp(0.0, max));
   }
 
+  /// Lyric's own folder is a small part of the library, so its songs are picked out of the whole list. The phone's
+  /// songs are read a page at a time, unless Lyric's folder exists (then the two sides must be told apart first).
+  bool get _filtered => widget.scope == ScopeKind.lyric || Directory(context.services.scope.root).existsSync();
+
+  void _loadFiltered() {
+    final all = context.services.library.songs(offset: 0, limit: 1000000);
+    final scope = context.services.scope;
+    final mine = [for (final t in all.tracks) if (widget.scope.matches(scope, t.path)) t];
+    setState(() {
+      _total = mine.length;
+      for (var p = 0; p * _pageSize < mine.length || p == 0; p++) {
+        _pages[p] = mine.sublist(p * _pageSize, math.min(mine.length, (p + 1) * _pageSize));
+      }
+      _loaded = true;
+    });
+  }
+
   void _loadPage(int page) {
     if (_pages.containsKey(page)) return;
     try {
+      if (_filtered) {
+        _loadFiltered();
+        return;
+      }
       final result = context.services.library.songs(offset: page * _pageSize, limit: _pageSize);
       setState(() {
         _total = result.total;
@@ -360,11 +534,7 @@ class _SongsTabState extends State<_SongsTab> with LibraryReloading<_SongsTab> {
   @override
   Widget build(BuildContext context) {
     if (_loaded && _total == 0) {
-      return const EmptyState(
-        icon: Icons.music_note_rounded,
-        title: 'No songs yet',
-        message: 'Add your music from Home or Settings.',
-      );
+      return _emptyFor(widget.scope, icon: Icons.music_note_rounded, what: 'songs');
     }
     final list = ListView.builder(
       controller: _scroll,

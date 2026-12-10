@@ -6,10 +6,11 @@ import 'package:flutter/material.dart';
 
 import '../app/services.dart';
 import '../core/models.dart';
+import '../core/online_model.dart';
 import 'theme.dart';
 
 /// Breathing room under the last row of a list (the mini player and tab bar are outside the list).
-const double kShellInset = 24;
+const double kShellInset = 150;
 
 /// The same on a pushed screen.
 const double kDetailInset = 24;
@@ -78,9 +79,15 @@ class ArtImage extends StatelessWidget {
   }
 
   Widget _placeholder() {
-    final hue = (artKey.hashCode & 0x7fffffff) % 360;
-    final top = HSLColor.fromAHSL(1, hue.toDouble(), 0.16, 0.20).toColor();
-    final bottom = HSLColor.fromAHSL(1, hue.toDouble(), 0.12, 0.10).toColor();
+    // Blues and greens only: no brown or warm tone ever shows through a missing cover.
+    final hue = artKey == 'liked'
+        ? 152.0
+        : artKey == 'new-playlist'
+            ? 210.0
+            : coolHue(artKey.hashCode & 0x7fffffff);
+    final strong = artKey == 'liked' || artKey == 'new-playlist';
+    final top = HSLColor.fromAHSL(1, hue, strong ? 0.42 : 0.30, strong ? 0.30 : 0.22).toColor();
+    final bottom = HSLColor.fromAHSL(1, hue, strong ? 0.38 : 0.26, strong ? 0.16 : 0.10).toColor();
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [top, bottom]),

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/services.dart';
 import '../../core/lyrics_model.dart';
 import '../../core/models.dart';
+import '../extras.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -75,13 +76,18 @@ class _LyricsScreenState extends State<LyricsScreen> {
 
         return Scaffold(
           backgroundColor: Tk.bg,
-          body: SafeArea(
-            child: Column(
-              children: [
-                _Header(track: track, source: _lyrics.found ? _lyrics.sourceLabel : ''),
-                Expanded(child: _body(s)),
-                _Controls(snapshot: s),
-              ],
+          body: AmbientBackground(
+            artKey: track?.artKey ?? '',
+            path: track?.path ?? '',
+            child: SafeArea(
+              child: Column(
+                children: [
+                  _Header(track: track, source: _lyrics.found ? _lyrics.sourceLabel : ''),
+                  const _ModeRow(),
+                  Expanded(child: _body(s)),
+                  _Controls(snapshot: s),
+                ],
+              ),
             ),
           ),
           floatingActionButton: _lyrics.synced && !_following && _index >= 0
@@ -185,6 +191,34 @@ class _Line extends StatelessWidget {
           duration: const Duration(milliseconds: 250),
           child: Text(text.isEmpty ? '♪' : text),
         ),
+      ),
+    );
+  }
+}
+
+/// How the lyrics are shown (S-37). Classic is what exists; the other three are coming soon.
+class _ModeRow extends StatelessWidget {
+  const _ModeRow();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 44,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: Tk.margin, vertical: 4),
+        children: [
+          for (final mode in const ['Classic', 'Focus', 'Words', 'Immersive']) ...[
+            Segment(
+              label: mode == 'Classic' ? mode : '$mode · soon',
+              selected: mode == 'Classic',
+              onTap: () {
+                if (mode != 'Classic') showComingSoon(context, '$mode lyrics');
+              },
+            ),
+            const SizedBox(width: Tk.s),
+          ],
+        ],
       ),
     );
   }

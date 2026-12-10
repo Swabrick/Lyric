@@ -4,6 +4,7 @@ import '../app/services.dart';
 import '../core/library_api.dart';
 import '../core/models.dart';
 import '../core/taste_model.dart';
+import 'extras.dart';
 import 'nav.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -16,6 +17,62 @@ Future<T?> showLyricSheet<T>(BuildContext context, {required WidgetBuilder build
       backgroundColor: Tk.surface2,
       builder: builder,
     );
+
+// ---------------------------------------------------------------- song info (S-28)
+
+String _fileName(String path) {
+  final cut = path.lastIndexOf('/');
+  final name = cut < 0 ? path : path.substring(cut + 1);
+  return Uri.decodeComponent(name);
+}
+
+/// What Lyric knows about a song: tags, length, plays and file. Fixing tags is coming soon.
+Future<void> showSongInfo(BuildContext context, Track track) {
+  final rows = <(String, String)>[
+    ('Title', track.title),
+    ('Artist', track.displayArtist),
+    ('Album', track.displayAlbum),
+    if (track.albumArtist.isNotEmpty) ('Album artist', track.albumArtist),
+    if (track.genre.isNotEmpty) ('Genre', track.genre),
+    if (track.year > 0) ('Year', '${track.year}'),
+    if (track.trackNumber > 0) ('Track number', '${track.trackNumber}'),
+    ('Length', formatClock(track.durationMs)),
+    ('Played', track.playCount == 1 ? '1 time' : '${track.playCount} times'),
+    ('File', _fileName(track.path)),
+    ('Status', track.available ? 'On this phone' : 'Not on this phone'),
+  ];
+  return showLyricSheet<void>(
+    context,
+    builder: (sheetContext) => SafeArea(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SheetHandle(),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(Tk.margin, 0, Tk.margin, Tk.m),
+              child: Text('Song info', style: Tx.titleL),
+            ),
+            for (final r in rows)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Tk.margin, vertical: 7),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(width: 108, child: Text(r.$1, style: Tx.meta)),
+                    Expanded(child: Text(r.$2, style: Tx.body)),
+                  ],
+                ),
+              ),
+            const ComingSoonTile(icon: Icons.edit_note_rounded, title: 'Fix tags', subtitle: 'Correct the title, artist and album'),
+            const SizedBox(height: Tk.l),
+          ],
+        ),
+      ),
+    ),
+  );
+}
 
 // ---------------------------------------------------------------- the three-dot menu of a song
 
@@ -130,6 +187,41 @@ Future<void> showTrackMenu(BuildContext context, Track track, {int? playlistId})
                     openArtist(context, track.artist, coverPath: track.path);
                   },
                 ),
+              SheetAction(
+                icon: Icons.info_outline_rounded,
+                label: 'Song info',
+                onTap: () {
+                  close();
+                  showSongInfo(context, track);
+                },
+              ),
+              SheetAction(
+                icon: Icons.mic_external_on_outlined,
+                label: 'Karaoke (coming soon)',
+                color: Tk.textTertiary,
+                onTap: () {
+                  close();
+                  showComingSoon(context, 'Karaoke');
+                },
+              ),
+              SheetAction(
+                icon: Icons.devices_rounded,
+                label: 'Connect to a device (coming soon)',
+                color: Tk.textTertiary,
+                onTap: () {
+                  close();
+                  showComingSoon(context, 'Lyric Connect');
+                },
+              ),
+              SheetAction(
+                icon: Icons.ios_share_rounded,
+                label: 'Share (coming soon)',
+                color: Tk.textTertiary,
+                onTap: () {
+                  close();
+                  showComingSoon(context, 'Sharing');
+                },
+              ),
               if (playlistId != null)
                 SheetAction(
                   icon: Icons.remove_circle_outline_rounded,

@@ -8,15 +8,20 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../lib/core/engine_api.dart';
 import '../lib/core/backup_model.dart';
 import '../lib/core/library_api.dart';
 import '../lib/core/lyrics_model.dart';
+import '../lib/core/art_palette.dart';
+import '../lib/core/lyric_scope.dart';
 import '../lib/core/models.dart';
+import '../lib/core/online_model.dart';
 import '../lib/core/player_model.dart';
 import '../lib/core/sound_model.dart';
 import '../lib/core/taste_model.dart';
+import '../lib/core/ui_prefs.dart';
 
 int _failures = 0;
 int _passed = 0;
@@ -184,6 +189,7 @@ Future<void> main() async {
   await soundChecks();
   lyricsAndSleepChecks();
   await tasteAndBackupChecks();
+  uiChecks();
   stdout.writeln('${_failures == 0 ? 'OK' : 'FAILED'}: $_passed passed, $_failures failed');
   exit(_failures == 0 ? 0 : 1);
 }
@@ -557,4 +563,95 @@ Future<void> tasteAndBackupChecks() async {
   await service.delete(listed.single.path);
   check('a backup can be deleted', !(await service.list()).any((e) => e.path == listed.single.path));
   dir.deleteSync(recursive: true);
+}
+
+// ---------------------------------------------------------------- the interface's own logic (pins, opt-ins, colour, scope)
+
+void uiChecks() {
+  // Row order of Library > Playlists: Liked first when pinned, pinned playlists next, "New playlist" always last.
+  var order = playlistRowOrder(playlistIds: [1, 2, 3], pinned: {3}, likedPinned: true);
+  check('liked songs lead when pinned, then pinned playlists, then the rest, then New playlist', order.join(',') == 'liked,p3,p1,p2,new', order.join(','));
+  order = playlistRowOrder(playlistIds: [1, 2, 3], pinned: {2}, likedPinned: false);
+  check('unpinned liked songs sit after the pinned playlists', order.join(',') == 'p2,liked,p1,p3,new', order.join(','));
+  order = playlistRowOrder(playlistIds: [], pinned: {}, likedPinned: true);
+  check('with no playlists the list is liked songs and New playlist', order.join(',') == 'liked,new');
+  check('New playlist is last in every case', playlistRowOrder(playlistIds: [5, 6], pinned: {5, 6}, likedPinned: false).last == 'new');
+
+  // Preferences: pins, opt-in, survive a restart, damaged file is harmless.
+  final dir = Directory.systemTemp.createTempSync('uiprefs');
+  final file = '${dir.path}/ui_prefs.json';
+  final a = UiPrefs(file);
+  check('liked songs are pinned by default', a.likedPinned);
+  check('the local music opt-in starts undecided', a.localMusic == null);
+  a.setPinned(7, true);
+  a.likedPinned = false;
+  a.userName = '  Brighton  ';
+  a.wifiOnlyDownloads = false;
+  final b = UiPrefs(file);
+  check('pins survive a restart', b.isPinned(7) && !b.isPinned(8));
+  check('unpinning liked songs survives a restart', !b.likedPinned);
+  check('the name is trimmed and saved', b.userName == 'Brighton');
+  check('the Wi-Fi only choice survives', !b.wifiOnlyDownloads);
+  b.forgetMissingPlaylists([1, 2]);
+  check('a deleted playlist does not stay pinned', b.pinnedPlaylists.isEmpty);
+  check('a phone with songs already counts as opted in', UiPrefs.memory().resolveLocalMusic(songsInLibrary: 12));
+  check('an empty phone has not opted in', !UiPrefs.memory().resolveLocalMusic(songsInLibrary: 0));
+  final undecided = UiPrefs.memory()..localMusic = false;
+  check('an explicit "no" is not overridden by existing songs', !undecided.resolveLocalMusic(songsInLibrary: 99));
+  File(file).writeAsStringSync('{ not json');
+  check('a damaged file gives the defaults', UiPrefs(file).likedPinned && UiPrefs(file).pinnedPlaylists.isEmpty);
+  dir.deleteSync(recursive: true);
+
+  // Lyric's own folder versus the phone.
+  const scope = LyricScope('/data/files/Lyric');
+  check('a file inside the Lyric folder is Lyric\u2019s', scope.owns('/data/files/Lyric/a.mp3'));
+  check('a file elsewhere is not', !scope.owns('/storage/emulated/0/Music/a.mp3'));
+  check('a folder with a similar name is not', !scope.owns('/data/files/LyricOther/a.mp3'));
+  check('the Library side takes owned files, the Downloads side the others',
+      ScopeKind.lyric.matches(scope, '/data/files/Lyric/a.mp3') && ScopeKind.device.matches(scope, '/sdcard/Music/a.mp3') && !ScopeKind.device.matches(scope, '/data/files/Lyric/a.mp3'));
+
+  // Colour from a cover.
+  Uint8List solid(int r, int g, int b, {int n = 32 * 32}) {
+    final bytes = Uint8List(n * 4);
+    for (var i = 0; i < n; i++) {
+      bytes[i * 4] = r;
+      bytes[i * 4 + 1] = g;
+      bytes[i * 4 + 2] = b;
+      bytes[i * 4 + 3] = 255;
+    }
+    return bytes;
+  }
+
+  final blue = dominantColor(solid(40, 90, 200), 32, 32);
+  check('a blue cover gives a blue colour', blue != null && blue.b > blue.r);
+  check('a grey cover has no dominant colour', dominantColor(solid(128, 128, 128), 32, 32) == null);
+  check('a black cover has no dominant colour', dominantColor(solid(2, 2, 2), 32, 32) == null);
+  check('no colour falls back to the neutral blue-grey', ambientFor(null).top == Ambient.neutral.top);
+  final warm = ambientFor(const Rgb(170, 110, 50));
+  final warmHue = rgbToHsl(warm.top).h;
+  check('a brown or orange cover is tinted blue, never brown', warmHue > 180 && warmHue < 260, warmHue);
+  final green = ambientFor(const Rgb(40, 160, 90));
+  check('a green cover stays green', rgbToHsl(green.top).h > 100 && rgbToHsl(green.top).h < 170);
+  check('the tint is dark enough for white text', rgbToHsl(green.top).l <= 0.37 && rgbToHsl(blue == null ? const Rgb(0, 0, 0) : ambientFor(blue).top).l <= 0.37);
+  // A cover that is half vivid red, half a large grey area: the colour wins over the grey.
+  final mixed = solid(128, 128, 128);
+  for (var i = 0; i < 300; i++) {
+    mixed[i * 4] = 200;
+    mixed[i * 4 + 1] = 30;
+    mixed[i * 4 + 2] = 40;
+  }
+  final red = dominantColor(mixed, 32, 32);
+  check('vivid pixels beat a large grey area', red != null && red.r > 150);
+
+  // The online feeds: layout only, always blue or green tiles.
+  check('Home has the YouTube Music style shelves', onlineHomeShelves.any((s) => s.title == 'Quick picks') && onlineHomeShelves.any((s) => s.title == 'Listen again'));
+  check('there are mood chips', onlineMoods.length >= 8 && onlineMoods.contains('Workout'));
+  check('Explore has the three doors', onlineExploreDoors.length == 3);
+  check('no online source means it says so', !const NoOnlineSource().available);
+  var allCool = true;
+  for (var i = 0; i < 60; i++) {
+    final h = coolHue(i);
+    if (h < 145 || h > 235) allCool = false;
+  }
+  check('every genre tile hue is a blue or a green', allCool);
 }

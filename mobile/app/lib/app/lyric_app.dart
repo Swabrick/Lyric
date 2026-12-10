@@ -49,8 +49,15 @@ class _LyricAppState extends State<LyricApp> with WidgetsBindingObserver {
           ..showSnackBar(SnackBar(content: Text(message)));
       });
       setState(() => _services = services);
-      // Pick up songs added since last time (quick when nothing changed). A failure here is not fatal.
-      unawaited(services.scanner.scanIfAllowed().catchError((Object _) {}));
+      // Pick up songs added since last time, but only if the user asked Lyric to look for music on this phone
+      // (Settings, Library). A phone that already has songs counts as having asked. A failure here is not fatal.
+      var songs = 0;
+      try {
+        songs = services.library.counts().songs;
+      } catch (_) {}
+      if (services.prefs.resolveLocalMusic(songsInLibrary: songs)) {
+        unawaited(services.scanner.scanIfAllowed().catchError((Object _) {}));
+      }
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     }

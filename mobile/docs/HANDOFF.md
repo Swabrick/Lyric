@@ -16,6 +16,38 @@ Brighton is presenting his UI fixes **one at a time**. Rules for Claude in this 
 
 ### Task queue (add new tasks below as he sends them)
 
+**Chat 5 status: Tasks 1 to 6 below were implemented together after "go" (2026-12-10), verified in the sandbox, NOT yet run on
+a phone.** Task 6 (last in the list): everything unfinished carries "Coming soon". Standing rule he gave: before building
+each task, research current design practice first (RAG). What the batch did, in one place:
+
+- Shell: `ui/screens/shell_screen.dart` has one floating dock (mini player island resting on a ~90 percent transparent tab
+  bar, no top line). Tabs: Home, Discover, Library, Downloads. Pages scroll behind the dock (`kShellInset` is 150).
+- Home and Discover are ONLINE-ONLY feeds modelled on YouTube Music (`core/online_model.dart`, `ui/online_shelves.dart`).
+  There is no online source, so every shelf is a skeleton labelled Coming soon. Local music is not on Home any more.
+- Library: Playlists (Liked songs pinned first, pinned playlists, then the rest, "New playlist" last: `playlistRowOrder` in
+  `core/ui_prefs.dart`), Albums, Artists, Songs (only Lyric's own folder: `core/lyric_scope.dart`, folder
+  `<filesDir>/Lyric`), Podcasts and Audiobooks (Coming soon).
+- Downloads (`ui/screens/downloads_screen.dart`): Manager (storage, Wi-Fi only switch that is saved but unused, queue and
+  pause Coming soon), Albums/Artists/Songs of the phone's music, Folders (Coming soon). Phone music only appears after the
+  opt-in in Settings > Library > "Add music from this phone" (`ui/screens/add_music_screen.dart`); a phone that already had
+  songs counts as opted in. The startup scan in `app/lyric_app.dart` now runs only when opted in.
+- Mini player: swipe left/right (`SwipeSkip` in `ui/extras.dart`), no Next button. Notification and lock screen keep their
+  buttons (unchanged Kotlin).
+- Now Playing rewritten (`ui/screens/now_playing_screen.dart`): cover-colour backdrop (`AmbientBackground`, colours from
+  `core/art_palette.dart`; brown or orange covers are tinted blue on purpose), big cover, one lyric line (tap opens the
+  lyrics page with a rise-and-fade route, `openLyrics` in `ui/nav.dart`), marquee title, thin seek bar, smaller transport
+  with a clock (sleep timer) where Repeat was, Up next card (one song visible, drawer stops at the cover's lower edge).
+  Repeat moved into the Up next header so the feature is not lost; Sound controls are in Settings only.
+- Settings: nine groups (Library, Sound, Playback, Online and offline, Privacy and learning, Appearance, Notifications and
+  lock screen, Account and sync, About and support) plus a profile name. Welcome screen on first launch only.
+- Also new: full-screen Search (`ui/screens/search_screen.dart`, from the old Discover search), Activity sheet and bell,
+  Song info sheet, Coming soon rows in the song menu (Karaoke, Connect, Share), lyrics display-mode chips (Coming soon),
+  skeleton boxes, `UiPrefs` (`ui_prefs.json`), brown removed everywhere (placeholders, tiles, warning colour).
+- Checks: Flutter analysis 0 errors and 0 warnings; 147 Dart logic checks (32 new) pass three times; no C++ or Kotlin was
+  touched, so the C++ suite was not re-run.
+- Known gaps (honest list): the online feeds have no content; queue reorder by drag; launch screen polish; Library sort and
+  layout; Folders view; Connect, Karaoke, Mixes, podcasts, audiobooks, accounts, widgets, car (all Coming soon).
+
 - **Task 1. Build the ENTIRE UI to completion.** Every screen and control of the design brief (App Flow doc 1 and UI/UX
   brief doc 2: screens S-01 to S-48) must exist. Anything not built yet (features that are P2/P3, need a backend or a
   licence, or are not built in the engine) must still be present in the UI and show a clear **"Coming soon"** message
@@ -134,7 +166,7 @@ availability, playlist edit, letter strip) and batch 5 (cold resume, taste contr
 NOT yet reported back**: treat them as untested on the phone. The riskiest is cold resume (Kotlin, never compiled in the
 sandbox).
 
-## 5. Task 1 starting inventory (Claude's assessment at the end of chat 4; verify against the briefs)
+## 5. Task 1 starting inventory (written at the end of chat 4; the chat 5 batch changed most rows, see section 0)
 
 Legend: BUILT, PARTIAL (works but differs from the brief), MISSING (build it, or "Coming soon" if it cannot be built now).
 

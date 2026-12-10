@@ -68,12 +68,32 @@ class _QueuePanelState extends State<QueuePanel> {
             children: [
               const SheetHandle(),
               Padding(
-                padding: const EdgeInsets.fromLTRB(Tk.margin, 0, Tk.margin, Tk.xs),
-                child: Row(
-                  children: [
-                    const Expanded(child: Text('UP NEXT', style: Tx.overline)),
-                    if (_upcoming.isNotEmpty) Text(songCount(_upcoming.length), style: Tx.label),
-                  ],
+                padding: const EdgeInsets.fromLTRB(Tk.margin, 0, Tk.xs, 0),
+                child: SizedBox(
+                  height: 40,
+                  child: Row(
+                    children: [
+                      const Expanded(child: Text('UP NEXT', style: Tx.overline)),
+                      if (_upcoming.isNotEmpty) Text(songCount(_upcoming.length), style: Tx.label),
+                      // Repeat lives here, with the queue it acts on, not beside the transport.
+                      StreamBuilder<PlayerSnapshot>(
+                        stream: player.snapshots,
+                        initialData: player.latest,
+                        builder: (context, snap) {
+                          final repeat = snap.data?.repeat ?? 0;
+                          return IconButton(
+                            tooltip: repeat == 0 ? 'Repeat off' : (repeat == 1 ? 'Repeat all' : 'Repeat one'),
+                            iconSize: 21,
+                            icon: Icon(
+                              repeat == 2 ? Icons.repeat_one_rounded : Icons.repeat_rounded,
+                              color: repeat == 0 ? Tk.textTertiary : Tk.accent,
+                            ),
+                            onPressed: player.cycleRepeat,
+                          );
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
